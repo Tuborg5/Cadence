@@ -1,0 +1,160 @@
+"""Tests for metadata extraction, cover art caching, and incremental scanning."""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from cadence.library.database import LibraryDatabase
+from cadence.library.metadata import artwork_paths, extract_track_metadata
+from cadence.library.scanner import LibraryScanner
+from tests.helpers import (
+    create_alac_track,
+    create_flac_track,
+    create_mp3_track,
+    create_ogg_track,
+    create_wav_track,
+    make_cover_jpg,
+    make_cover_png,
+)
+
+
+class MetadataAndScannerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        self.music_dir = self.root / "music"
+        self.art_dir = self.root / "art"
+        self.db = LibraryDatabase(self.root / "library.db")
+        self.scanner = LibraryScanner(self.db, self.art_dir)
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def test_extracts_all_required_formats_and_artwork(self) -> None:
+        png = make_cover_png(label="HI-RES")
+        jpg = make_cover_jpg(label="FOLD")
+
+        # 24-bit / 96 kHz FLAC with embedded PNG
+        f_hires = create_flac_track(
+            self.music_dir / "ArtistA" / "Album1" / "01.flac",
+            title="Signal Nine",
+            artist="Klangwerk",
+            album="Analog Reference",
+            track_no=1,
+            sample_rate=96000,
+            bits=24,
+            cover_bytes=png,
+        )
+        # 16-bit / 44.1 kHz FLAC using folder cover.jpg
+        (self.music_dir / "ArtistA" / "Album2").mkdir(parents=True, exist_ok=True)
+        (self.music_dir / "ArtistA" / "Album2" / "cover.jpg").write_bytes(jpg)
+        f_cd = create_flac_track(
+            self.music_dir / "ArtistA" / "Album2" / "02.flac",
+            title="Redbook Study",
+            artist="Klangwerk",
+            album="Studio Tape",
+            track_no=2,
+            sample_rate=44100,
+            bits=16,
+        )
+        f_wav = create_wav_track(
+            self.music_dir / "ArtistB" / "01.wav",
+            title="PCM Pulse",
+            artist="R. Braun",
+            album="SK4 Sessions",
+            track_no=1,
+            sample_rate=48000,
+        )
+        f_alac = create_alac_track(
+            self.music_dir / "ArtistB" / "02.m4a",
+            title="Cupertino Lossless",
+            artist="R. Braun",
+            album="SK4 Sessions",
+            track_no=2,
+            cover_bytes=png,
+        )
+        f_mp3 = create_mp3_track(
+            self.music_dir / "ArtistC" / "01.mp3",
+            title="Radio Edit",
+            artist="Dieter",
+            album="Broadcast",
+            track_no=1,
+            cover_bytes=jpg,
+        )
+        f_ogg = create_ogg_track(
+            self.music_dir / "ArtistC" / "02.ogg",
+            title="Open Vorbis",
+            artist="Dieter",
+            album="Broadcast",
+            track_no=2,
+        )
+
+        # Corrupt audio file should not crash extraction or scanning
+        corrupt = self.music_dir / "ArtistC" / "broken.flac"
+        corrupt.write_bytes(b"not a real flac file at all")
+
+        t_hires = extract_track_metadata(f_hires, self.art_dir)
+        assert t_hires is not None
+        self.assertEqual(t_hires.codec, "FLAC")
+        self.assertEqual(t_hires.sample_rate, 96000)
+        self.assertEqual(t_hires.bit_depth, 24)
+        self.assertTrue(t_hires.is_hires)
+        self.assertEqual(t_hires.spec_badge_text, "FLAC • 24-BIT / 96 kHz")
+        self.assertIsNotNone(t_hires.artwork_hash)
+        full, thumb = artwork_paths(self.art_dir, t_hires.artwork_hash or "")
+        self.assertTrue(full.exists() and thumb.exists())
+
+        t_cd = extract_track_metadata(f_cd, self.art_dir)
+        assert t_cd is not None
+        self.assertEqual(t_cd.codec, "FLAC")
+        self.assertEqual(t_cd.sample_rate, 44100)
+        self.assertEqual(t_cd.bit_depth, 16)
+        self.assertFalse(t_cd.is_hires)
+        self.assertIsNotNone(t_cd.artwork_hash)  # picked up cover.jpg
+
+        t_wav = extract_track_metadata(f_wav, self.art_dir)
+        assert t_wav is not None
+        self.assertEqual(t_wav.codec, "WAV")
+        self.assertEqual(t_wav.sample_rate, 48000)
+        self.assertEqual(t_wav.bit_depth, 24)
+        self.assertEqual(t_wav.title, "PCM Pulse")
+
+        t_alac = extract_track_metadata(f_alac, self.art_dir)
+        assert t_alac is not None
+        self.assertEqual(t_alac.codec, "ALAC")
+        self.assertEqual(t_alac.title, "Cupertino Lossless")
+        self.assertEqual(t_alac.artwork_hash, t_hires.artwork_hash)  # SHA-256 deduped
+
+        t_mp3 = extract_track_metadata(f_mp3, self.art_dir)
+        assert t_mp3 is not None
+        self.assertEqual(t_mp3.codec, "MP3")
+        self.assertIsNone(t_mp3.bit_depth)
+        self.assertEqual(t_mp3.title, "Radio Edit")
+
+        t_ogg = extract_track_metadata(f_ogg, self.art_dir)
+        assert t_ogg is not None
+        self.assertEqual(t_ogg.codec, "OGG")
+        self.assertEqual(t_ogg.title, "Open Vorbis")
+
+        self.assertIsNone(extract_track_metadata(corrupt, self.art_dir))
+
+        # Full incremental scan test
+        self.db.add_folder(self.music_dir)
+        res1 = self.scanner.scan_folders()
+        self.assertEqual(res1.added, 6)
+        self.assertEqual(res1.failed, 1)
+        self.assertEqual(res1.removed, 0)
+
+        # Second scan skips unchanged files
+        res2 = self.scanner.scan_folders()
+        self.assertEqual(res2.added, 0)
+        self.assertEqual(res2.skipped, 6)
+
+        # Remove a file and verify stale DB pruning
+        f_ogg.unlink()
+        res3 = self.scanner.scan_folders()
+        self.assertEqual(res3.removed, 1)
+        self.assertEqual(self.db.get_library_stats().track_count, 5)

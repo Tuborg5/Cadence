@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=CADENCE
+GenericName=Hi-Res Music Player
+Comment=Hi-Res Retro-DAP Desktop Music Player
+Exec=cadence %U
+Icon=cadence
+Terminal=false
+Categories=AudioVideo;Audio;Player;Music;
+MimeType=audio/flac;audio/wav;audio/x-wav;audio/mp4;audio/mpeg;audio/ogg;audio/opus;
+StartupWMClass=cadence
+Keywords=music;audio;flac;hi-res;player;dap;

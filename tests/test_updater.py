@@ -43,21 +43,29 @@ class UpdaterTests(unittest.TestCase):
         assets = [
             ReleaseAsset("cadence-linux-x86_64.AppImage", "https://x/a", 100),
             ReleaseAsset("cadence-linux-x86_64.tar.gz", "https://x/b", 100),
+            ReleaseAsset("cadence-linux-x86_64.deb", "https://x/deb", 100),
+            ReleaseAsset("cadence-linux-x86_64.rpm", "https://x/rpm", 100),
             ReleaseAsset("cadence-linux-x86_64.AppImage.sha256", "https://x/c", 64),
             ReleaseAsset("cadence-macos-arm64.dmg", "https://x/d", 100),
             ReleaseAsset("cadence-windows-x86_64.exe", "https://x/e", 100),
+            ReleaseAsset("cadence-windows-x86_64-setup.exe", "https://x/setup", 100),
         ]
         self.assertEqual(
             select_platform_asset(assets, system="Linux", machine="x86_64").name,  # type: ignore[union-attr]
             "cadence-linux-x86_64.AppImage",
         )
+        linux_deb_rpm = [
+            ReleaseAsset("cadence-linux-x86_64.deb", "https://x/deb", 100),
+            ReleaseAsset("cadence-linux-x86_64.rpm", "https://x/rpm", 100),
+        ]
+        self.assertIsNotNone(select_platform_asset(linux_deb_rpm, system="Linux", machine="x86_64"))
         self.assertEqual(
             select_platform_asset(assets, system="Darwin", machine="arm64").name,  # type: ignore[union-attr]
             "cadence-macos-arm64.dmg",
         )
         self.assertEqual(
             select_platform_asset(assets, system="Windows", machine="AMD64").name,  # type: ignore[union-attr]
-            "cadence-windows-x86_64.exe",
+            "cadence-windows-x86_64-setup.exe",
         )
 
     def test_silent_and_manual_offline_error_handling(self) -> None:

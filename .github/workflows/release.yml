@@ -18,13 +18,10 @@ jobs:
         include:
           - os: ubuntu-latest
             arch: x86_64
-            artifact: cadence-linux-x86_64.tar.gz
           - os: macos-latest
             arch: arm64
-            artifact: cadence-macos-arm64.zip
           - os: windows-latest
             arch: x86_64
-            artifact: cadence-windows-x86_64.exe
 
     steps:
       - name: Checkout
@@ -43,33 +40,55 @@ jobs:
       - name: Build with PyInstaller
         run: pyinstaller --noconfirm packaging/cadence.spec
 
-      - name: Package Linux binary
+      - name: Package Linux (.tar.gz)
         if: runner.os == 'Linux'
         run: |
           tar -czf dist/cadence-linux-x86_64.tar.gz -C dist cadence
           sha256sum dist/cadence-linux-x86_64.tar.gz > dist/cadence-linux-x86_64.tar.gz.sha256
 
-      - name: Package macOS app
+      - name: Install nfpm
+        if: runner.os == 'Linux'
+        uses: goreleaser/nfpm-action@v2
+
+      - name: Package Linux (.deb & .rpm)
+        if: runner.os == 'Linux'
+        env:
+          RAW_VERSION: ${{ github.ref_name }}
+        run: |
+          export VERSION="${RAW_VERSION#v}"
+          nfpm package -f packaging/nfpm.yaml -p deb -t dist/cadence-linux-x86_64.deb
+          nfpm package -f packaging/nfpm.yaml -p rpm -t dist/cadence-linux-x86_64.rpm
+          sha256sum dist/cadence-linux-x86_64.deb > dist/cadence-linux-x86_64.deb.sha256
+          sha256sum dist/cadence-linux-x86_64.rpm > dist/cadence-linux-x86_64.rpm.sha256
+
+      - name: Package macOS (.dmg)
         if: runner.os == 'macOS'
         run: |
-          ditto -c -k --sequesterRsrc --keepParent dist/CADENCE.app dist/cadence-macos-arm64.zip
-          shasum -a 256 dist/cadence-macos-arm64.zip > dist/cadence-macos-arm64.zip.sha256
+          mkdir -p dmg-stage
+          cp -R dist/CADENCE.app dmg-stage/
+          ln -s /Applications dmg-stage/Applications
+          hdiutil create -volname "CADENCE" -srcfolder dmg-stage -ov -format UDZO dist/cadence-macos-arm64.dmg
+          shasum -a 256 dist/cadence-macos-arm64.dmg > dist/cadence-macos-arm64.dmg.sha256
 
-      - name: Package Windows executable
+      - name: Package Windows (portable .exe & Inno Setup installer)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          Move-Item dist/cadence.exe dist/cadence-windows-x86_64.exe -Force
-          $hash = (Get-FileHash dist/cadence-windows-x86_64.exe -Algorithm SHA256).Hash.ToLower()
-          "$hash  cadence-windows-x86_64.exe" | Out-File -Encoding ascii dist/cadence-windows-x86_64.exe.sha256
+          $version = "${{ github.ref_name }}".TrimStart("v")
+          iscc /DMyAppVersion="$version" packaging\cadence.iss
+          Copy-Item dist\cadence.exe dist\cadence-windows-x86_64.exe -Force
+          foreach ($file in @("cadence-windows-x86_64.exe", "cadence-windows-x86_64-setup.exe")) {
+            $path = Join-Path "dist" $file
+            $hash = (Get-FileHash $path -Algorithm SHA256).Hash.ToLower()
+            "$hash  $file" | Out-File -Encoding ascii "$path.sha256"
+          }
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}
+          name: cadence-${{ matrix.os }}-${{ matrix.arch }}
           path: |
-            dist/${{ matrix.artifact }}
-            dist/${{ matrix.artifact }}.sha256
+            dist/cadence-*
 
   release:
     name: Publish GitHub Release

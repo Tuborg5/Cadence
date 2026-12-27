@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import locale
 import logging
 import sys
@@ -13,6 +14,7 @@ from cadence.audio.factory import create_audio_engine
 from cadence.config import AppPaths
 from cadence.core.controller import PlaybackController
 from cadence.library.database import LibraryDatabase
+from cadence.ui.icons import load_app_icon
 from cadence.ui.main_window import MainWindow
 
 
@@ -25,8 +27,22 @@ def configure_logging() -> None:
 
 def main() -> int:
     configure_logging()
+
+    # Ensure Windows groups and pins CADENCE separately from python.exe in the taskbar.
+    if sys.platform == "win32":
+        windll = getattr(ctypes, "windll", None)
+        if windll is not None:
+            try:
+                windll.shell32.SetCurrentProcessExplicitAppUserModelID("com.cadence.dap01")
+            except OSError:
+                pass
+
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
+    app.setApplicationDisplayName(APP_NAME)
+    app.setDesktopFileName("cadence")
+    app_icon = load_app_icon()
+    app.setWindowIcon(app_icon)
     app.setQuitOnLastWindowClosed(True)
 
     # libmpv requires LC_NUMERIC="C" after Qt initializes locale settings.
@@ -41,6 +57,7 @@ def main() -> int:
     controller = PlaybackController(engine, db)
 
     window = MainWindow(paths, db, controller)
+    window.setWindowIcon(app_icon)
     window.show()
     return app.exec()
 

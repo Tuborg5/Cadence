@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- Matte anodized charcoal chassis -->
+  <rect x="24" y="24" width="464" height="464" rx="52" ry="52" fill="#141618" stroke="#3C4047" stroke-width="6"/>
+  <!-- Corner precision screw pips -->
+  <circle cx="68" cy="68" r="6" fill="#2A2D32"/>
+  <circle cx="444" cy="68" r="6" fill="#2A2D32"/>
+  <circle cx="68" cy="444" r="6" fill="#2A2D32"/>
+  <circle cx="444" cy="444" r="6" fill="#2A2D32"/>
+  <!-- Recessed circular platter well -->
+  <circle cx="256" cy="256" r="176" fill="#0C0D0F" stroke="#2A2D32" stroke-width="4"/>
+  <!-- Fine concentric machined dial grooves -->
+  <circle cx="256" cy="256" r="152" fill="none" stroke="#2A2D32" stroke-width="2"/>
+  <circle cx="256" cy="256" r="134" fill="none" stroke="#484D56" stroke-width="3"/>
+  <circle cx="256" cy="256" r="112" fill="none" stroke="#9A9DA3" stroke-width="4"/>
+  <!-- Cardinal calibration ticks (3, 6, 9 o'clock) -->
+  <line x1="256" y1="382" x2="256" y2="412" stroke="#848890" stroke-width="6" stroke-linecap="square"/>
+  <line x1="100" y1="256" x2="130" y2="256" stroke="#848890" stroke-width="6" stroke-linecap="square"/>
+  <line x1="382" y1="256" x2="412" y2="256" stroke="#848890" stroke-width="6" stroke-linecap="square"/>
+  <!-- 12 o'clock signal orange index notch -->
+  <rect x="248" y="96" width="16" height="36" fill="#E86A17"/>
+  <!-- Machined signal orange rotary center cap -->
+  <circle cx="256" cy="256" r="66" fill="#E86A17"/>
+  <circle cx="256" cy="256" r="54" fill="none" stroke="#F27929" stroke-width="3"/>
+  <!-- Dark center spindle pin -->
+  <circle cx="256" cy="256" r="18" fill="#111214"/>
+</svg>

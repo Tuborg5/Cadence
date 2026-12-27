@@ -33,6 +33,9 @@ cadence = "cadence.__main__:main"
 [tool.setuptools.packages.find]
 include = ["cadence*"]
 
+[tool.setuptools.package-data]
+cadence = ["assets/*"]
+
 [tool.mypy]
 python_version = "3.11"
 warn_return_any = true

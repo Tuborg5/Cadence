@@ -103,14 +103,36 @@ Background checks on startup fail silently when offline or when no releases exis
 
 ---
 
-## Packaging & Releases
+## Packaging, Desktop Integration & Releases
+
+### Install Into Linux App Launcher (Source Checkout)
+
+```bash
+./packaging/install-desktop-local.sh
+```
+
+This installs the CADENCE retro-DAP icons and `cadence.desktop` into `~/.local/share/applications/` so it appears in your app launcher/search and can be pinned to your taskbar.
+
+### Regenerate Icons
+
+```bash
+python3 packaging/generate_icons.py
+```
+
+Generates `cadence.svg`, `cadence.png`, `cadence_256.png`, `cadence.ico`, and `cadence.icns` in `cadence/assets/`.
+
+### Standalone Binary & Cross-Platform Releases
 
 Build a standalone binary with PyInstaller:
 ```bash
 pyinstaller --noconfirm packaging/cadence.spec
 ```
 
-Tagging a release (`git tag v0.2.0 && git push --tags`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml) to build Linux (`.tar.gz`), macOS (`.zip`), and Windows (`.exe`) binaries with `.sha256` checksum files and publish a GitHub Release.
+Tagging a release (`git tag -a v0.2.0 -m "v0.2.0" && git push origin v0.2.0`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml) to build and publish:
+- **Linux (`x86_64`):** `.deb`, `.rpm` (via [`packaging/nfpm.yaml`](packaging/nfpm.yaml), including `.desktop` entry & hicolor icons), and `.tar.gz`
+- **macOS (`arm64`):** `.dmg` containing `CADENCE.app` with an `/Applications` link
+- **Windows (`x86_64`):** Inno Setup installer (`-setup.exe`, via [`packaging/cadence.iss`](packaging/cadence.iss)) and portable `.exe`
+- `.sha256` checksum files for every artifact
 
 ---
 

@@ -2,8 +2,31 @@
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
 from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap, QPolygonF
+
+
+def app_asset_path(filename: str) -> Path:
+    """Resolve a bundled asset path for both source runs and PyInstaller builds."""
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        return Path(str(meipass)) / "cadence" / "assets" / filename
+    return Path(__file__).resolve().parent.parent / "assets" / filename
+
+
+def load_app_icon() -> QIcon:
+    """Load the CADENCE (DAP-01) application icon for window, taskbar, and dock."""
+    icon = QIcon()
+    for name in ("cadence_256.png", "cadence.png"):
+        path = app_asset_path(name)
+        if path.exists():
+            icon.addFile(str(path))
+    if not icon.isNull():
+        return icon
+    return render_icon("now_playing", "#E86A17", size=64)
 
 
 def render_icon(name: str, color: str, size: int = 16, dpr: float = 2.0) -> QIcon:

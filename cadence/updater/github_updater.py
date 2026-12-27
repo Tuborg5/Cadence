@@ -94,7 +94,7 @@ def _ext_rank(os_name: str, lower_name: str) -> int:
             return 40
         if lower_name.endswith((".tar.gz", ".tar.xz", ".tgz")):
             return 30
-        if lower_name.endswith(".deb"):
+        if lower_name.endswith((".deb", ".rpm")):
             return 20
         if lower_name.endswith(".zip"):
             return 10
@@ -110,6 +110,8 @@ def _ext_rank(os_name: str, lower_name: str) -> int:
             return 10
         return 5
     if os_name == "windows":
+        if lower_name.endswith("-setup.exe"):
+            return 42
         if lower_name.endswith(".exe"):
             return 40
         if lower_name.endswith(".msi"):

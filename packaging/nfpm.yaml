@@ -1,0 +1,43 @@
+name: cadence-dap
+arch: amd64
+platform: linux
+version: ${VERSION}
+section: sound
+priority: optional
+maintainer: Tobias Matzon <tobias@matzon.dk>
+description: |
+  CADENCE (DAP-01) — Hi-Res Retro-DAP Desktop Music Player
+  Native libmpv playback for FLAC (24-bit/96kHz+), WAV, ALAC, MP3, and OGG
+  with SQLite library indexing, custom playlists, and GitHub auto-updating.
+homepage: https://github.com/Tuborg5/MusicPlayer
+license: MIT
+
+contents:
+  - src: dist/cadence
+    dst: /usr/bin/cadence
+    file_info:
+      mode: 0755
+  - src: packaging/cadence.desktop
+    dst: /usr/share/applications/cadence.desktop
+    file_info:
+      mode: 0644
+  - src: cadence/assets/cadence_256.png
+    dst: /usr/share/icons/hicolor/256x256/apps/cadence.png
+    file_info:
+      mode: 0644
+  - src: cadence/assets/cadence.png
+    dst: /usr/share/icons/hicolor/512x512/apps/cadence.png
+    file_info:
+      mode: 0644
+  - src: cadence/assets/cadence.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/cadence.svg
+    file_info:
+      mode: 0644
+
+overrides:
+  deb:
+    depends:
+      - libmpv2
+  rpm:
+    depends:
+      - mpv-libs

@@ -21,6 +21,7 @@ from cadence.core.controller import PlaybackController
 from cadence.core.models import PlaybackState, ReleaseAsset, ReleaseInfo, UpdateCheckResult
 from cadence.library.database import LibraryDatabase
 from cadence.library.scanner import LibraryScanner
+from cadence.ui.icons import app_asset_path, load_app_icon
 from cadence.ui.main_window import MainWindow
 from tests.helpers import (
     create_alac_track,
@@ -227,3 +228,9 @@ class UiSmokeTests(unittest.TestCase):
             self.assertFalse(self.win._active_workers)
             self.assertIsNone(self.win._scan_worker)
             self.assertIsNone(self.win._update_worker)
+
+    def test_app_icon_assets_load(self) -> None:
+        for name in ("cadence.svg", "cadence.png", "cadence_256.png", "cadence.ico", "cadence.icns"):
+            self.assertTrue(app_asset_path(name).exists(), f"Missing icon asset: {name}")
+        icon = load_app_icon()
+        self.assertFalse(icon.isNull())

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QUrl, pyqtSignal
-from PyQt6.QtGui import QDesktopServices
+from PyQt6.QtCore import Qt, QThread, QUrl, pyqtSignal
+from PyQt6.QtGui import QCloseEvent, QDesktopServices
 from PyQt6.QtWidgets import (
     QDialog,
     QFrame,
@@ -102,6 +102,8 @@ class UpdateDialog(QDialog):
         self._result = result
         self._dest_dir = dest_dir
         self._worker: UpdateDownloadWorker | None = None
+        self._active_workers: set[QThread] = set()
+        self._pending_quit = False
 
         release = result.release
         self.setWindowTitle("CADENCE — Software Update")
@@ -178,6 +180,14 @@ class UpdateDialog(QDialog):
 
         layout.addLayout(btn_row)
 
+    def _cleanup_worker(self, worker: QThread) -> None:
+        """Wait for a finished download thread before releasing references."""
+        worker.wait()
+        self._active_workers.discard(worker)
+        if self._worker is worker:
+            self._worker = None
+        worker.deleteLater()
+
     def _start_download(self) -> None:
         asset = self._result.selected_asset
         if asset is None or self._worker is not None:
@@ -188,10 +198,12 @@ class UpdateDialog(QDialog):
         self._progress.setValue(0)
         self._status.setText(f"Downloading {asset.name}…")
 
-        worker = UpdateDownloadWorker(self._updater, asset, self._dest_dir)
+        worker = UpdateDownloadWorker(self._updater, asset, self._dest_dir, parent=self)
         worker.progress.connect(self._on_progress)
         worker.downloaded.connect(self._on_downloaded)
         worker.failed.connect(self._on_failed)
+        worker.finished.connect(lambda w=worker: self._cleanup_worker(w))
+        self._active_workers.add(worker)
         self._worker = worker
         worker.start()
 
@@ -205,7 +217,6 @@ class UpdateDialog(QDialog):
             self._status.setText(f"Downloading… {_format_bytes(cur)}")
 
     def _on_downloaded(self, path: object) -> None:
-        self._worker = None
         self._progress.setRange(0, 100)
         self._progress.setValue(100)
         downloaded_path = Path(str(path))
@@ -213,12 +224,31 @@ class UpdateDialog(QDialog):
         self._status.setText(apply_res.message)
         self._btn_close.setEnabled(True)
         if apply_res.success and apply_res.should_quit:
+            self._pending_quit = True
+            for worker in list(self._active_workers):
+                worker.wait(2000)
             self.accept()
             self.quit_requested.emit()
 
     def _on_failed(self, msg: str) -> None:
-        self._worker = None
         self._progress.hide()
         self._status.setText(f"ERROR: {msg}")
         self._btn_install.setEnabled(True)
         self._btn_close.setEnabled(True)
+
+    def reject(self) -> None:
+        if any(w.isRunning() for w in self._active_workers):
+            return
+        for worker in list(self._active_workers):
+            worker.wait(2000)
+        super().reject()
+
+    def closeEvent(self, event: QCloseEvent | None) -> None:
+        if event is None:
+            return
+        if not self._pending_quit and any(w.isRunning() for w in self._active_workers):
+            event.ignore()
+            return
+        for worker in list(self._active_workers):
+            worker.wait(2000)
+        super().closeEvent(event)

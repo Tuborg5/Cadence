@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest.mock import MagicMock
+
+import requests
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -201,3 +205,25 @@ class UiSmokeTests(unittest.TestCase):
                 self.app.processEvents()
             self.win.apply_theme("aluminum", persist=False)
             self.app.processEvents()
+
+    def test_qthread_workers_exit_cleanly_without_abort(self) -> None:
+        mock_session = MagicMock()
+        mock_session.get.side_effect = requests.ConnectionError("offline")
+        self.win._updater._session = mock_session
+
+        for _ in range(3):
+            self.win.start_library_scan()
+            self.win.trigger_update_check(silent=True)
+
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline and (
+                self.win._active_workers
+                or self.win._scan_worker is not None
+                or self.win._update_worker is not None
+            ):
+                self.app.processEvents()
+                time.sleep(0.01)
+
+            self.assertFalse(self.win._active_workers)
+            self.assertIsNone(self.win._scan_worker)
+            self.assertIsNone(self.win._update_worker)

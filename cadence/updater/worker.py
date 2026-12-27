@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PyQt6.QtCore import QThread, pyqtSignal
+from PyQt6.QtCore import QObject, QThread, pyqtSignal
 
 from cadence.core.models import ReleaseAsset
 from cadence.updater.github_updater import GitHubUpdater, UpdateError
@@ -15,8 +15,13 @@ class UpdateCheckWorker(QThread):
 
     checked = pyqtSignal(object)  # UpdateCheckResult
 
-    def __init__(self, updater: GitHubUpdater, silent: bool = False) -> None:
-        super().__init__()
+    def __init__(
+        self,
+        updater: GitHubUpdater,
+        silent: bool = False,
+        parent: QObject | None = None,
+    ) -> None:
+        super().__init__(parent)
         self._updater = updater
         self._silent = silent
 
@@ -37,8 +42,9 @@ class UpdateDownloadWorker(QThread):
         updater: GitHubUpdater,
         asset: ReleaseAsset,
         dest_dir: Path,
+        parent: QObject | None = None,
     ) -> None:
-        super().__init__()
+        super().__init__(parent)
         self._updater = updater
         self._asset = asset
         self._dest_dir = dest_dir

@@ -1,0 +1,89 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.os }} - ${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            arch: x86_64
+            artifact: cadence-linux-x86_64.tar.gz
+          - os: macos-latest
+            arch: arm64
+            artifact: cadence-macos-arm64.zip
+          - os: windows-latest
+            arch: x86_64
+            artifact: cadence-windows-x86_64.exe
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Build with PyInstaller
+        run: pyinstaller --noconfirm packaging/cadence.spec
+
+      - name: Package Linux binary
+        if: runner.os == 'Linux'
+        run: |
+          tar -czf dist/cadence-linux-x86_64.tar.gz -C dist cadence
+          sha256sum dist/cadence-linux-x86_64.tar.gz > dist/cadence-linux-x86_64.tar.gz.sha256
+
+      - name: Package macOS app
+        if: runner.os == 'macOS'
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent dist/CADENCE.app dist/cadence-macos-arm64.zip
+          shasum -a 256 dist/cadence-macos-arm64.zip > dist/cadence-macos-arm64.zip.sha256
+
+      - name: Package Windows executable
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Move-Item dist/cadence.exe dist/cadence-windows-x86_64.exe -Force
+          $hash = (Get-FileHash dist/cadence-windows-x86_64.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  cadence-windows-x86_64.exe" | Out-File -Encoding ascii dist/cadence-windows-x86_64.exe.sha256
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            dist/${{ matrix.artifact }}
+            dist/${{ matrix.artifact }}.sha256
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-assets/*

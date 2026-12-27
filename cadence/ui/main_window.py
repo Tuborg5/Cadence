@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtCore import Qt, QThread, QTimer
 from PyQt6.QtGui import QCloseEvent, QFont, QKeySequence, QMouseEvent, QShortcut
 from PyQt6.QtWidgets import (
     QApplication,
@@ -115,6 +115,7 @@ class MainWindow(QMainWindow):
         self._latest_update: UpdateCheckResult | None = None
         self._scan_worker: ScanWorker | None = None
         self._update_worker: UpdateCheckWorker | None = None
+        self._active_workers: set[QThread] = set()
 
         self.setWindowTitle(f"{APP_NAME}  {APP_MODEL}")
         self.resize(1220, 760)
@@ -597,14 +598,26 @@ class MainWindow(QMainWindow):
         self._refresh_playlists_sidebar()
         self.playlist_view.refresh()
 
+    def _cleanup_worker(self, worker: QThread) -> None:
+        """Wait for a finished QThread to exit completely before releasing references."""
+        worker.wait()
+        self._active_workers.discard(worker)
+        if self._scan_worker is worker:
+            self._scan_worker = None
+        if self._update_worker is worker:
+            self._update_worker = None
+        worker.deleteLater()
+
     def start_library_scan(self) -> None:
         if self._scan_worker is not None:
             return
         self.settings_view.set_scan_running(True)
-        worker = ScanWorker(self._db, self._paths.art_cache_dir)
+        worker = ScanWorker(self._db, self._paths.art_cache_dir, parent=self)
         worker.progress.connect(self._on_scan_progress)
         worker.finished_scan.connect(self._on_scan_finished)
         worker.error.connect(self._on_scan_error)
+        worker.finished.connect(lambda w=worker: self._cleanup_worker(w))
+        self._active_workers.add(worker)
         self._scan_worker = worker
         worker.start()
 
@@ -612,12 +625,10 @@ class MainWindow(QMainWindow):
         self.settings_view.update_scan_progress(prog)
 
     def _on_scan_finished(self, res: ScanResult) -> None:
-        self._scan_worker = None
         self.settings_view.update_scan_result(res)
         self._refresh_all_views()
 
     def _on_scan_error(self, msg: str) -> None:
-        self._scan_worker = None
         self.settings_view.set_scan_running(False)
         QMessageBox.warning(self, "Scan Error", msg)
 
@@ -698,13 +709,14 @@ class MainWindow(QMainWindow):
     def trigger_update_check(self, silent: bool = False) -> None:
         if self._update_worker is not None:
             return
-        worker = UpdateCheckWorker(self._updater, silent=silent)
+        worker = UpdateCheckWorker(self._updater, silent=silent, parent=self)
         worker.checked.connect(self._on_update_checked)
+        worker.finished.connect(lambda w=worker: self._cleanup_worker(w))
+        self._active_workers.add(worker)
         self._update_worker = worker
         worker.start()
 
     def _on_update_checked(self, result: UpdateCheckResult) -> None:
-        self._update_worker = None
         self.apply_update_result(result)
 
     def apply_update_result(self, result: UpdateCheckResult) -> None:
@@ -732,9 +744,8 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event: QCloseEvent | None) -> None:
         if self._scan_worker is not None:
             self._scan_worker.cancel()
-            self._scan_worker.wait(1500)
-        if self._update_worker is not None:
-            self._update_worker.wait(1000)
+        for worker in list(self._active_workers):
+            worker.wait(2000)
         self._controller.shutdown()
         self._db.close()
         super().closeEvent(event)

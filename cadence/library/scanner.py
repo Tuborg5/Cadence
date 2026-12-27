@@ -8,7 +8,7 @@ import threading
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from PyQt6.QtCore import QThread, pyqtSignal
+from PyQt6.QtCore import QObject, QThread, pyqtSignal
 
 from cadence.config import SUPPORTED_EXTENSIONS
 from cadence.core.models import FolderEntry, ScanProgress, ScanResult, Track
@@ -174,8 +174,13 @@ class ScanWorker(QThread):
     finished_scan = pyqtSignal(object)
     error = pyqtSignal(str)
 
-    def __init__(self, db: LibraryDatabase, art_cache_dir: Path) -> None:
-        super().__init__()
+    def __init__(
+        self,
+        db: LibraryDatabase,
+        art_cache_dir: Path,
+        parent: QObject | None = None,
+    ) -> None:
+        super().__init__(parent)
         self._scanner = LibraryScanner(db, art_cache_dir)
         self._cancel_event = threading.Event()
 

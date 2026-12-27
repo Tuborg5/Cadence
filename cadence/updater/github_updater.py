@@ -7,6 +7,8 @@ import logging
 import os
 import platform
 import re
+import shlex
+import shutil
 import stat
 import subprocess
 import sys
@@ -88,8 +90,99 @@ def _os_tokens(os_name: str) -> tuple[str, ...]:
     return (os_name,)
 
 
-def _ext_rank(os_name: str, lower_name: str) -> int:
+_DEB_DISTRO_TOKENS = frozenset(
+    {
+        "debian",
+        "ubuntu",
+        "linuxmint",
+        "pop",
+        "elementary",
+        "kali",
+        "raspbian",
+        "zorin",
+        "neon",
+    }
+)
+_RPM_DISTRO_TOKENS = frozenset(
+    {
+        "fedora",
+        "rhel",
+        "centos",
+        "rocky",
+        "almalinux",
+        "suse",
+        "opensuse",
+        "opensuse-tumbleweed",
+        "opensuse-leap",
+        "mageia",
+    }
+)
+
+
+def detect_linux_package_format() -> str | None:
+    """Detect preferred Linux update format: ``"appimage"``, ``"deb"``, ``"rpm"``, or ``None``."""
+    if os.environ.get("APPIMAGE"):
+        return "appimage"
+
+    os_release = Path("/etc/os-release")
+    if os_release.exists():
+        try:
+            tokens: set[str] = set()
+            for line in os_release.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if line.startswith(("ID=", "ID_LIKE=")):
+                    _, val = line.split("=", 1)
+                    cleaned = val.strip().strip('"').strip("'").lower()
+                    tokens.update(cleaned.split())
+            if tokens & _DEB_DISTRO_TOKENS:
+                return "deb"
+            if tokens & _RPM_DISTRO_TOKENS:
+                return "rpm"
+        except OSError:
+            pass
+
+    if shutil.which("dpkg"):
+        return "deb"
+    if shutil.which("rpm"):
+        return "rpm"
+    return None
+
+
+def _ext_rank(os_name: str, lower_name: str, linux_pkg_format: str | None = None) -> int:
     if os_name == "linux":
+        if linux_pkg_format == "deb":
+            if lower_name.endswith(".deb"):
+                return 50
+            if lower_name.endswith(".appimage"):
+                return 40
+            if lower_name.endswith((".tar.gz", ".tar.xz", ".tgz")):
+                return 30
+            if lower_name.endswith(".rpm"):
+                return -1
+            if lower_name.endswith(".zip"):
+                return 10
+            return 5
+        if linux_pkg_format == "rpm":
+            if lower_name.endswith(".rpm"):
+                return 50
+            if lower_name.endswith(".appimage"):
+                return 40
+            if lower_name.endswith((".tar.gz", ".tar.xz", ".tgz")):
+                return 30
+            if lower_name.endswith(".deb"):
+                return -1
+            if lower_name.endswith(".zip"):
+                return 10
+            return 5
+        if linux_pkg_format == "appimage":
+            if lower_name.endswith(".appimage"):
+                return 50
+            if lower_name.endswith((".tar.gz", ".tar.xz", ".tgz")):
+                return 30
+            if lower_name.endswith((".deb", ".rpm")):
+                return 15
+            if lower_name.endswith(".zip"):
+                return 10
+            return 5
         if lower_name.endswith(".appimage"):
             return 40
         if lower_name.endswith((".tar.gz", ".tar.xz", ".tgz")):
@@ -126,12 +219,18 @@ def select_platform_asset(
     assets: Sequence[ReleaseAsset],
     system: str | None = None,
     machine: str | None = None,
+    linux_pkg_format: str | None = None,
 ) -> ReleaseAsset | None:
     """Select the best matching binary asset for the target OS and CPU architecture."""
     os_name = _normalize_os(system)
     arch = _normalize_arch(machine)
     os_toks = _os_tokens(os_name)
     arch_toks = _arch_tokens(arch)
+
+    resolved_linux_fmt = linux_pkg_format
+    if os_name == "linux" and resolved_linux_fmt is None:
+        if system is None or _normalize_os(platform.system()) == "linux":
+            resolved_linux_fmt = detect_linux_package_format()
 
     other_os_toks: list[str] = []
     for candidate_os in ("linux", "darwin", "windows"):
@@ -152,9 +251,11 @@ def select_platform_asset(
         if other_os_match and not os_match:
             continue
 
-        ext_score = _ext_rank(os_name, lower)
+        ext_score = _ext_rank(os_name, lower, linux_pkg_format=resolved_linux_fmt)
+        if ext_score < 0:
+            continue
         # Prefer platform-specific extensions even without OS token
-        if os_name == "linux" and lower.endswith(".appimage"):
+        if os_name == "linux" and lower.endswith((".appimage", ".deb", ".rpm")):
             os_match = True
         if os_name == "darwin" and lower.endswith((".dmg", ".pkg")):
             os_match = True
@@ -248,6 +349,80 @@ def _parse_release_payload(payload: dict[str, object]) -> ReleaseInfo:
         html_url=html_url,
         published_at=published_at,
         assets=parsed_assets,
+    )
+
+
+def _build_posix_update_script(downloaded_file: Path, target: Path, pid: int) -> str:
+    """Build a safe POSIX shell script to apply a verified Linux update package."""
+    q_file = shlex.quote(str(downloaded_file))
+    q_target = shlex.quote(str(target))
+    lower = downloaded_file.name.lower()
+    wait_line = f"while kill -0 {pid} 2>/dev/null; do sleep 0.2; done\n"
+
+    if lower.endswith(".deb"):
+        return (
+            "#!/bin/sh\n"
+            + wait_line
+            + "if command -v pkexec >/dev/null 2>&1; then\n"
+            + f"  pkexec apt-get install -y --reinstall {q_file} || pkexec dpkg -i {q_file} || xdg-open {q_file}\n"
+            + "elif command -v xdg-open >/dev/null 2>&1; then\n"
+            + f"  xdg-open {q_file}\n"
+            + "fi\n"
+            + "if command -v cadence >/dev/null 2>&1; then\n"
+            + "  nohup cadence >/dev/null 2>&1 &\n"
+            + "fi\n"
+            + 'rm -f "$0"\n'
+        )
+
+    if lower.endswith(".rpm"):
+        return (
+            "#!/bin/sh\n"
+            + wait_line
+            + "if command -v pkexec >/dev/null 2>&1; then\n"
+            + f"  pkexec dnf install -y {q_file} || pkexec zypper --non-interactive install --allow-unsigned-rpm {q_file} || pkexec rpm -Uvh {q_file} || xdg-open {q_file}\n"
+            + "elif command -v xdg-open >/dev/null 2>&1; then\n"
+            + f"  xdg-open {q_file}\n"
+            + "fi\n"
+            + "if command -v cadence >/dev/null 2>&1; then\n"
+            + "  nohup cadence >/dev/null 2>&1 &\n"
+            + "fi\n"
+            + 'rm -f "$0"\n'
+        )
+
+    needs_root = not os.access(target.parent, os.W_OK)
+    if lower.endswith((".tar.gz", ".tgz", ".tar.xz")):
+        q_tmp = shlex.quote(str(Path(tempfile.gettempdir()) / f"cadence_extract_{pid}"))
+        install_cmd = (
+            f'pkexec sh -c "cp -f \\"$BIN\\" {q_target} && chmod +x {q_target}"'
+            if needs_root
+            else f'cp -f "$BIN" {q_target} && chmod +x {q_target}'
+        )
+        return (
+            "#!/bin/sh\n"
+            "set -e\n"
+            + wait_line
+            + f"rm -rf {q_tmp} && mkdir -p {q_tmp}\n"
+            + f"tar -xf {q_file} -C {q_tmp}\n"
+            + f'BIN=$(find {q_tmp} -maxdepth 3 -type f -name cadence | head -n 1)\n'
+            + 'if [ -n "$BIN" ]; then\n'
+            + f"  {install_cmd}\n"
+            + "fi\n"
+            + f"rm -rf {q_tmp}\n"
+            + f"nohup {q_target} >/dev/null 2>&1 &\n"
+            + 'rm -f "$0"\n'
+        )
+
+    install_cmd = (
+        f'pkexec sh -c "cp -f {q_file} {q_target} && chmod +x {q_target}"'
+        if needs_root
+        else f"cp -f {q_file} {q_target} && chmod +x {q_target}"
+    )
+    return (
+        "#!/bin/sh\n"
+        + wait_line
+        + f"{install_cmd}\n"
+        + f"nohup {q_target} >/dev/null 2>&1 &\n"
+        + 'rm -f "$0"\n'
     )
 
 
@@ -434,12 +609,18 @@ class GitHubUpdater:
         is_frozen = bool(getattr(sys, "frozen", False))
 
         if not appimage_path and not is_frozen:
+            lower_name = downloaded_file.name.lower()
+            hint = "install or extract the package manually."
+            if lower_name.endswith(".deb"):
+                hint = f'run "sudo apt install {downloaded_file}" to install.'
+            elif lower_name.endswith(".rpm"):
+                hint = f'run "sudo dnf install {downloaded_file}" to install.'
             return ApplyResult(
                 success=True,
                 should_quit=False,
                 message=(
                     f"Verified update downloaded to {downloaded_file}. "
-                    "Running from source — install or extract the package manually."
+                    f"Running from source — {hint}"
                 ),
                 file_path=str(downloaded_file),
             )
@@ -449,7 +630,7 @@ class GitHubUpdater:
             target = Path(sys.executable)
             script = Path(tempfile.gettempdir()) / f"cadence_update_{pid}.bat"
             lower = downloaded_file.name.lower()
-            if lower.endswith((".exe", ".msi")) and "setup" in lower or lower.endswith(".msi"):
+            if (lower.endswith(".exe") and "setup" in lower) or lower.endswith(".msi"):
                 script.write_text(
                     f'@echo off\r\ntimeout /t 2 /nobreak >nul\r\nstart "" "{downloaded_file}"\r\n',
                     encoding="utf-8",
@@ -485,15 +666,11 @@ class GitHubUpdater:
                 file_path=str(downloaded_file),
             )
 
-        downloaded_file.chmod(downloaded_file.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP)
+        if downloaded_file.suffix.lower() not in (".deb", ".rpm", ".gz", ".tgz", ".xz"):
+            downloaded_file.chmod(downloaded_file.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP)
         script = Path(tempfile.gettempdir()) / f"cadence_update_{pid}.sh"
         script.write_text(
-            "#!/bin/sh\n"
-            f"while kill -0 {pid} 2>/dev/null; do sleep 0.2; done\n"
-            f'cp -f "{downloaded_file}" "{target}"\n'
-            f'chmod +x "{target}"\n'
-            f'nohup "{target}" >/dev/null 2>&1 &\n'
-            'rm -f "$0"\n',
+            _build_posix_update_script(downloaded_file, target, pid),
             encoding="utf-8",
         )
         script.chmod(0o755)

@@ -14,6 +14,7 @@ from cadence.core.models import ReleaseAsset
 from cadence.updater.github_updater import (
     GitHubUpdater,
     UpdateError,
+    _build_posix_update_script,
     is_newer_version,
     select_platform_asset,
 )
@@ -51,14 +52,40 @@ class UpdaterTests(unittest.TestCase):
             ReleaseAsset("cadence-windows-x86_64-setup.exe", "https://x/setup", 100),
         ]
         self.assertEqual(
-            select_platform_asset(assets, system="Linux", machine="x86_64").name,  # type: ignore[union-attr]
+            select_platform_asset(
+                assets, system="Linux", machine="x86_64", linux_pkg_format="deb"
+            ).name,  # type: ignore[union-attr]
+            "cadence-linux-x86_64.deb",
+        )
+        self.assertEqual(
+            select_platform_asset(
+                assets, system="Linux", machine="x86_64", linux_pkg_format="rpm"
+            ).name,  # type: ignore[union-attr]
+            "cadence-linux-x86_64.rpm",
+        )
+        self.assertEqual(
+            select_platform_asset(
+                assets, system="Linux", machine="x86_64", linux_pkg_format="appimage"
+            ).name,  # type: ignore[union-attr]
             "cadence-linux-x86_64.AppImage",
         )
-        linux_deb_rpm = [
-            ReleaseAsset("cadence-linux-x86_64.deb", "https://x/deb", 100),
-            ReleaseAsset("cadence-linux-x86_64.rpm", "https://x/rpm", 100),
-        ]
-        self.assertIsNotNone(select_platform_asset(linux_deb_rpm, system="Linux", machine="x86_64"))
+        # Mismatched package format is rejected on deb/rpm distros
+        self.assertIsNone(
+            select_platform_asset(
+                [ReleaseAsset("cadence-linux-x86_64.rpm", "https://x/rpm", 100)],
+                system="Linux",
+                machine="x86_64",
+                linux_pkg_format="deb",
+            )
+        )
+        self.assertIsNone(
+            select_platform_asset(
+                [ReleaseAsset("cadence-linux-x86_64.deb", "https://x/deb", 100)],
+                system="Linux",
+                machine="x86_64",
+                linux_pkg_format="rpm",
+            )
+        )
         self.assertEqual(
             select_platform_asset(assets, system="Darwin", machine="arm64").name,  # type: ignore[union-attr]
             "cadence-macos-arm64.dmg",
@@ -67,6 +94,30 @@ class UpdaterTests(unittest.TestCase):
             select_platform_asset(assets, system="Windows", machine="AMD64").name,  # type: ignore[union-attr]
             "cadence-windows-x86_64-setup.exe",
         )
+
+    def test_posix_update_script_handles_packages_and_archives(self) -> None:
+        deb_script = _build_posix_update_script(
+            Path("/tmp/cadence-linux-x86_64.deb"), Path("/usr/bin/cadence"), 1234
+        )
+        self.assertIn("pkexec apt-get install", deb_script)
+        self.assertNotIn("cp -f /tmp/cadence-linux-x86_64.deb", deb_script)
+
+        rpm_script = _build_posix_update_script(
+            Path("/tmp/cadence-linux-x86_64.rpm"), Path("/usr/bin/cadence"), 1234
+        )
+        self.assertIn("pkexec dnf install", rpm_script)
+
+        tar_script = _build_posix_update_script(
+            Path("/tmp/cadence-linux-x86_64.tar.gz"), Path("/usr/local/bin/cadence"), 1234
+        )
+        self.assertIn("tar -xf /tmp/cadence-linux-x86_64.tar.gz", tar_script)
+        self.assertNotIn("cp -f /tmp/cadence-linux-x86_64.tar.gz", tar_script)
+
+        appimage_script = _build_posix_update_script(
+            Path("/tmp/cadence-linux-x86_64.AppImage"), Path("/tmp/cadence.AppImage"), 1234
+        )
+        self.assertIn("cp -f /tmp/cadence-linux-x86_64.AppImage /tmp/cadence.AppImage", appimage_script)
+        self.assertIn("chmod +x /tmp/cadence.AppImage", appimage_script)
 
     def test_silent_and_manual_offline_error_handling(self) -> None:
         session = MagicMock()

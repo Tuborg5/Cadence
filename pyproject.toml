@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cadence-dap"
-version = "0.1.0"
+version = "0.1.3"
 description = "Hi-Res Retro-DAP Desktop Music Player with native libmpv playback, SQLite library indexing, and GitHub auto-updating."
 readme = "README.md"
 license = {text = "MIT"}

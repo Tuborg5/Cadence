@@ -37,6 +37,34 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
 
+      - name: Sync application version with release tag
+        shell: python
+        env:
+          RAW_VERSION: ${{ github.ref_name }}
+        run: |
+          import os, pathlib, re
+          version = os.environ["RAW_VERSION"].lstrip("vV").strip()
+          init_path = pathlib.Path("cadence/__init__.py")
+          init_text, n1 = re.subn(
+              r'__version__\s*=\s*"[^"]+"',
+              f'__version__ = "{version}"',
+              init_path.read_text(encoding="utf-8"),
+              count=1,
+          )
+          assert n1 == 1, "Failed to update __version__ in cadence/__init__.py"
+          init_path.write_text(init_text, encoding="utf-8")
+
+          pyproject_path = pathlib.Path("pyproject.toml")
+          pyproject_text, n2 = re.subn(
+              r'(?m)^version\s*=\s*"[^"]+"',
+              f'version = "{version}"',
+              pyproject_path.read_text(encoding="utf-8"),
+              count=1,
+          )
+          assert n2 == 1, "Failed to update version in pyproject.toml"
+          pyproject_path.write_text(pyproject_text, encoding="utf-8")
+          print(f"Synced app version to {version}")
+
       - name: Build with PyInstaller
         run: pyinstaller --noconfirm packaging/cadence.spec
 

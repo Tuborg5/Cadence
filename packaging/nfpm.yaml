@@ -39,5 +39,5 @@ overrides:
     depends:
       - libmpv2
   rpm:
-    depends:
+    recommends:
       - mpv-libs

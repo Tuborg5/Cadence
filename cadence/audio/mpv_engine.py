@@ -14,6 +14,7 @@ import logging
 import sys
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
 from cadence.audio.base import AudioBackendError, AudioEngine
@@ -31,6 +32,7 @@ _MPV_FORMAT_DOUBLE = 5
 # mpv_event_id constants
 _MPV_EVENT_NONE = 0
 _MPV_EVENT_SHUTDOWN = 1
+_MPV_EVENT_LOG_MESSAGE = 2
 _MPV_EVENT_START_FILE = 6
 _MPV_EVENT_END_FILE = 7
 _MPV_EVENT_FILE_LOADED = 8
@@ -69,26 +71,78 @@ class _MpvEventEndFile(ctypes.Structure):
     ]
 
 
+class _MpvEventLogMessage(ctypes.Structure):
+    _fields_ = [
+        ("prefix", ctypes.c_char_p),
+        ("level", ctypes.c_char_p),
+        ("text", ctypes.c_char_p),
+        ("log_level", ctypes.c_int),
+    ]
+
+
 def _load_libmpv() -> ctypes.CDLL:
-    candidates: list[str] = []
     if sys.platform == "win32":
-        candidates.extend(["mpv-2.dll", "libmpv-2.dll", "mpv-1.dll"])
+        sonames = ["mpv-2.dll", "libmpv-2.dll", "mpv-1.dll"]
     elif sys.platform == "darwin":
-        candidates.extend(["libmpv.2.dylib", "libmpv.dylib", "libmpv.1.dylib"])
+        sonames = ["libmpv.2.dylib", "libmpv.dylib", "libmpv.1.dylib"]
     else:
-        candidates.extend(["libmpv.so.2", "libmpv.so.1", "libmpv.so"])
+        sonames = ["libmpv.so.2", "libmpv.so.1", "libmpv.so"]
+
+    candidates: list[str] = []
+    seen: set[str] = set()
+
+    def _add(candidate: str) -> None:
+        if candidate and candidate not in seen:
+            seen.add(candidate)
+            candidates.append(candidate)
+
+    # Prefer bundled libmpv inside frozen PyInstaller archive when present.
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            base = Path(str(meipass))
+            for name in sonames:
+                bundled = base / name
+                if bundled.exists():
+                    _add(str(bundled))
+
+    for name in sonames:
+        _add(name)
 
     found = ctypes.util.find_library("mpv")
     if found:
-        candidates.append(found)
+        _add(found)
 
-    last_err: Exception | None = None
+    if sys.platform != "win32" and sys.platform != "darwin":
+        for abs_path in (
+            "/usr/lib64/libmpv.so.2",
+            "/usr/lib/x86_64-linux-gnu/libmpv.so.2",
+            "/usr/lib/aarch64-linux-gnu/libmpv.so.2",
+            "/usr/lib/libmpv.so.2",
+        ):
+            if Path(abs_path).exists():
+                _add(abs_path)
+
+    errors: list[tuple[str, str]] = []
     for name in candidates:
         try:
             return ctypes.CDLL(name)
         except OSError as exc:
-            last_err = exc
-    raise AudioBackendError(f"Could not load libmpv shared library: {last_err}")
+            errors.append((name, str(exc)))
+
+    if not errors:
+        raise AudioBackendError("Could not load libmpv shared library: no candidates found")
+
+    # Prefer informative loader errors (e.g. symbol/ABI mismatch) over missing-file noise.
+    missing_markers = ("no such file or directory", "cannot open shared object file: no such file")
+    primary = next(
+        ((n, msg) for n, msg in errors if not any(m in msg.lower() for m in missing_markers)),
+        errors[0],
+    )
+    detail = "; ".join(f"{n}: {msg}" for n, msg in errors)
+    raise AudioBackendError(
+        f"Could not load libmpv ({primary[0]}: {primary[1]}) [tried: {detail}]"
+    )
 
 
 def _bind_libmpv_signatures(lib: ctypes.CDLL) -> None:
@@ -135,6 +189,9 @@ def _bind_libmpv_signatures(lib: ctypes.CDLL) -> None:
 
     lib.mpv_client_api_version.argtypes = []
     lib.mpv_client_api_version.restype = ctypes.c_ulong
+
+    lib.mpv_request_log_messages.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+    lib.mpv_request_log_messages.restype = ctypes.c_int
 
 
 class MpvAudioEngine(AudioEngine):
@@ -187,6 +244,8 @@ class MpvAudioEngine(AudioEngine):
         api_ver = self._lib.mpv_client_api_version()
         self._version_str = f"libmpv {api_ver >> 16}.{api_ver & 0xFFFF}"
 
+        self._lib.mpv_request_log_messages(self._ctx, b"warn")
+
         # Observe essential playback properties
         self._lib.mpv_observe_property(self._ctx, 1, b"time-pos", _MPV_FORMAT_DOUBLE)
         self._lib.mpv_observe_property(self._ctx, 2, b"duration", _MPV_FORMAT_DOUBLE)
@@ -218,7 +277,14 @@ class MpvAudioEngine(AudioEngine):
         if self._audio_output:
             opts[b"ao"] = self._audio_output.encode("utf-8")
         for key, value in opts.items():
-            self._lib.mpv_set_option_string(self._ctx, key, value)
+            rc = self._lib.mpv_set_option_string(self._ctx, key, value)
+            if rc < 0:
+                logger.warning(
+                    "mpv option %s=%s failed: %s",
+                    key.decode("utf-8", errors="replace"),
+                    value.decode("utf-8", errors="replace"),
+                    self._err_str(rc),
+                )
 
     def _err_str(self, code: int) -> str:
         raw = self._lib.mpv_error_string(code)
@@ -464,6 +530,20 @@ class MpvAudioEngine(AudioEngine):
 
     def _handle_event(self, ev: _MpvEvent) -> None:
         ev_id = ev.event_id
+        if ev_id == _MPV_EVENT_LOG_MESSAGE and ev.data:
+            log_ev = ctypes.cast(ev.data, ctypes.POINTER(_MpvEventLogMessage)).contents
+            prefix = log_ev.prefix.decode("utf-8", errors="replace") if log_ev.prefix else ""
+            level = log_ev.level.decode("utf-8", errors="replace").lower() if log_ev.level else "warn"
+            text = log_ev.text.decode("utf-8", errors="replace").strip() if log_ev.text else ""
+            if text:
+                if level in ("fatal", "error"):
+                    logger.error("mpv [%s] %s: %s", prefix, level, text)
+                    if self.on_error and (prefix == "ao" or "audio device" in text.lower()):
+                        self.on_error(f"Audio output error: {text}")
+                else:
+                    logger.warning("mpv [%s] %s: %s", prefix, level, text)
+            return
+
         if ev_id == _MPV_EVENT_START_FILE:
             with self._lock:
                 self._replacing_file = False

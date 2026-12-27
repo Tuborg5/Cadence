@@ -698,6 +698,7 @@ class MainWindow(QMainWindow):
     def _on_playback_error(self, message: str) -> None:
         logger.warning("Playback error: %s", message)
         self._view_count.setText(f"ERR: {message[:48]}")
+        self._view_count.setToolTip(message)
 
     # ── GitHub Auto-Updater ──────────────────────────────────────────────────
 

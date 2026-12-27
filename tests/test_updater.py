@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import hashlib
+import os
+import stat
+import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import requests
 
+from cadence.config import sanitized_subprocess_env
 from cadence.core.models import ReleaseAsset
 from cadence.updater.github_updater import (
     GitHubUpdater,
@@ -96,16 +100,39 @@ class UpdaterTests(unittest.TestCase):
         )
 
     def test_posix_update_script_handles_packages_and_archives(self) -> None:
+        staged_deb = Path("/tmp/cadence_pkg_1234_cadence-linux-x86_64.deb")
         deb_script = _build_posix_update_script(
-            Path("/tmp/cadence-linux-x86_64.deb"), Path("/usr/bin/cadence"), 1234
+            Path("/home/user/.cache/cadence-linux-x86_64.deb"),
+            Path("/usr/bin/cadence"),
+            1234,
+            staged_pkg=staged_deb,
         )
-        self.assertIn("pkexec apt-get install", deb_script)
+        self.assertIn("exec >/tmp/cadence_update_1234.log 2>&1", deb_script)
+        self.assertIn("pkexec sh -c 'apt-get install -y --reinstall \"$1\" || dpkg -i \"$1\"' _ /tmp/cadence_pkg_1234_cadence-linux-x86_64.deb", deb_script)
+        self.assertIn('"$INSTALL_RC" -eq 126', deb_script)
+        self.assertIn('"$INSTALL_RC" -eq 127', deb_script)
+        self.assertIn("xdg-open /home/user/.cache/cadence-linux-x86_64.deb", deb_script)
+        self.assertIn("rm -f /tmp/cadence_pkg_1234_cadence-linux-x86_64.deb \"$0\"", deb_script)
         self.assertNotIn("cp -f /tmp/cadence-linux-x86_64.deb", deb_script)
 
+        staged_rpm = Path("/tmp/cadence_pkg_1234_cadence-linux-x86_64.rpm")
         rpm_script = _build_posix_update_script(
-            Path("/tmp/cadence-linux-x86_64.rpm"), Path("/usr/bin/cadence"), 1234
+            Path("/home/user/.cache/cadence-linux-x86_64.rpm"),
+            Path("/usr/bin/cadence"),
+            1234,
+            staged_pkg=staged_rpm,
         )
-        self.assertIn("pkexec dnf install", rpm_script)
+        self.assertIn("exec >/tmp/cadence_update_1234.log 2>&1", rpm_script)
+        self.assertIn("command -v dnf", rpm_script)
+        self.assertIn("command -v zypper", rpm_script)
+        self.assertIn("command -v rpm", rpm_script)
+        self.assertIn("--nogpgcheck", rpm_script)
+        self.assertIn("--replacepkgs", rpm_script)
+        self.assertIn("pkexec sh -c 'dnf install -y --nogpgcheck \"$1\" || dnf reinstall -y --nogpgcheck \"$1\" || rpm -Uvh --replacepkgs \"$1\"' _ /tmp/cadence_pkg_1234_cadence-linux-x86_64.rpm", rpm_script)
+        self.assertIn('"$INSTALL_RC" -eq 126', rpm_script)
+        self.assertIn('"$INSTALL_RC" -eq 127', rpm_script)
+        self.assertIn("xdg-open /home/user/.cache/cadence-linux-x86_64.rpm", rpm_script)
+        self.assertIn("rm -f /tmp/cadence_pkg_1234_cadence-linux-x86_64.rpm \"$0\"", rpm_script)
 
         tar_script = _build_posix_update_script(
             Path("/tmp/cadence-linux-x86_64.tar.gz"), Path("/usr/local/bin/cadence"), 1234
@@ -118,6 +145,87 @@ class UpdaterTests(unittest.TestCase):
         )
         self.assertIn("cp -f /tmp/cadence-linux-x86_64.AppImage /tmp/cadence.AppImage", appimage_script)
         self.assertIn("chmod +x /tmp/cadence.AppImage", appimage_script)
+
+    def test_sanitized_subprocess_env_restores_pyinstaller_vars(self) -> None:
+        with patch.object(sys, "_MEIPASS", "/tmp/_MEIabc", create=True):
+            # Restore *_ORIG when present and non-empty
+            env = sanitized_subprocess_env(
+                {
+                    "LD_LIBRARY_PATH": "/tmp/_MEIabc:/usr/lib",
+                    "LD_LIBRARY_PATH_ORIG": "/custom/lib",
+                    "QT_PLUGIN_PATH": "/tmp/_MEIabc/PyQt6/plugins",
+                    "QT_PLUGIN_PATH_ORIG": "",
+                    "_MEIPASS2": "/tmp/_MEIabc",
+                    "PYTHONHOME": "/tmp/_MEIabc",
+                    "PYTHONPATH": "/tmp/_MEIabc/lib",
+                    "PATH": "/usr/bin:/bin",
+                },
+                frozen=True,
+            )
+            self.assertEqual(env["LD_LIBRARY_PATH"], "/custom/lib")
+            self.assertNotIn("LD_LIBRARY_PATH_ORIG", env)
+            self.assertNotIn("QT_PLUGIN_PATH", env)
+            self.assertNotIn("QT_PLUGIN_PATH_ORIG", env)
+            self.assertNotIn("_MEIPASS2", env)
+            self.assertNotIn("PYTHONHOME", env)
+            self.assertNotIn("PYTHONPATH", env)
+            self.assertEqual(env["PATH"], "/usr/bin:/bin")
+
+            # Strip _MEIPASS entries when *_ORIG is absent
+            stripped = sanitized_subprocess_env(
+                {
+                    "LD_LIBRARY_PATH": os.pathsep.join(["/tmp/_MEIabc", "/tmp/_MEIabc/sub", "/usr/lib64"]),
+                    "DYLD_LIBRARY_PATH": "/tmp/_MEIabc",
+                },
+                frozen=True,
+            )
+            self.assertEqual(stripped["LD_LIBRARY_PATH"], "/usr/lib64")
+            self.assertNotIn("DYLD_LIBRARY_PATH", stripped)
+
+    def test_apply_update_stages_rpm_and_sanitizes_env(self) -> None:
+        if sys.platform == "win32":
+            self.skipTest("POSIX-only update script test")
+
+        updater = GitHubUpdater("0.1.2", "Tuborg5/MusicPlayer")
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            rpm_file = td_path / "cadence-linux-x86_64.rpm"
+            rpm_file.write_bytes(b"fake-rpm-payload")
+            pid = os.getpid()
+            expected_staged = Path(tempfile.gettempdir()) / f"cadence_pkg_{pid}_{rpm_file.name}"
+            expected_script = Path(tempfile.gettempdir()) / f"cadence_update_{pid}.sh"
+
+            fake_env = {
+                "PATH": os.environ.get("PATH", "/usr/bin"),
+                "LD_LIBRARY_PATH": "/tmp/_MEIxyz",
+                "LD_LIBRARY_PATH_ORIG": "/usr/lib64",
+                "_MEIPASS2": "/tmp/_MEIxyz",
+            }
+            try:
+                with (
+                    patch.object(sys, "frozen", True, create=True),
+                    patch.object(sys, "_MEIPASS", "/tmp/_MEIxyz", create=True),
+                    patch.dict(os.environ, fake_env, clear=True),
+                    patch("cadence.updater.github_updater.subprocess.Popen") as popen_mock,
+                ):
+                    res = updater.apply_update(rpm_file)
+
+                self.assertTrue(res.success)
+                self.assertTrue(res.should_quit)
+                self.assertTrue(expected_staged.exists())
+                self.assertEqual(expected_staged.read_bytes(), b"fake-rpm-payload")
+                self.assertEqual(stat.S_IMODE(expected_staged.stat().st_mode), 0o644)
+                self.assertTrue(expected_script.exists())
+
+                popen_mock.assert_called_once()
+                _, kwargs = popen_mock.call_args
+                passed_env = kwargs["env"]
+                self.assertEqual(passed_env["LD_LIBRARY_PATH"], "/usr/lib64")
+                self.assertNotIn("LD_LIBRARY_PATH_ORIG", passed_env)
+                self.assertNotIn("_MEIPASS2", passed_env)
+            finally:
+                expected_staged.unlink(missing_ok=True)
+                expected_script.unlink(missing_ok=True)
 
     def test_silent_and_manual_offline_error_handling(self) -> None:
         session = MagicMock()

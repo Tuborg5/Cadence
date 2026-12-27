@@ -13,9 +13,10 @@ logger = logging.getLogger(__name__)
 class NullAudioEngine(AudioEngine):
     """Inert fallback engine used when no native audio backend is available."""
 
-    def __init__(self) -> None:
+    def __init__(self, reason: str | None = None) -> None:
         super().__init__()
         self._gapless = True
+        self._reason = reason
 
     @property
     def backend_name(self) -> str:
@@ -23,7 +24,10 @@ class NullAudioEngine(AudioEngine):
 
     def play(self, file_path: str) -> None:
         if self.on_error:
-            self.on_error("No audio backend available (install libmpv or GStreamer).")
+            if self._reason:
+                self.on_error(f"No audio backend available ({self._reason}).")
+            else:
+                self.on_error("No audio backend available (install libmpv or GStreamer).")
         if self.on_state_change:
             self.on_state_change(PlaybackState.STOPPED)
 
@@ -70,13 +74,20 @@ class NullAudioEngine(AudioEngine):
 
 def create_audio_engine(audio_output: str | None = None, prefer: str = "mpv") -> AudioEngine:
     """Create the best available native audio playback engine."""
-    order = ["mpv", "gst"] if prefer == "mpv" else ["gst", "mpv"]
+    order = ["mpv", "mpv_ipc", "gst"] if prefer == "mpv" else ["gst", "mpv", "mpv_ipc"]
+    errors: list[str] = []
     for backend in order:
         try:
             if backend == "mpv":
                 from cadence.audio.mpv_engine import MpvAudioEngine
 
                 engine: AudioEngine = MpvAudioEngine(audio_output=audio_output)
+                logger.info("Initialized audio engine: %s", engine.backend_name)
+                return engine
+            if backend == "mpv_ipc":
+                from cadence.audio.mpv_ipc_engine import MpvIpcAudioEngine
+
+                engine = MpvIpcAudioEngine(audio_output=audio_output)
                 logger.info("Initialized audio engine: %s", engine.backend_name)
                 return engine
             if backend == "gst":
@@ -87,6 +98,8 @@ def create_audio_engine(audio_output: str | None = None, prefer: str = "mpv") ->
                 return engine
         except AudioBackendError as exc:
             logger.warning("Audio backend '%s' unavailable: %s", backend, exc)
+            errors.append(f"{backend}: {exc}")
 
-    logger.error("Falling back to NullAudioEngine.")
-    return NullAudioEngine()
+    reason = "; ".join(errors) if errors else None
+    logger.error("Falling back to NullAudioEngine%s.", f" ({reason})" if reason else "")
+    return NullAudioEngine(reason=reason)

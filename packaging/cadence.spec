@@ -30,6 +30,7 @@ a = Analysis(
     ],
     hiddenimports=[
         "cadence.audio.mpv_engine",
+        "cadence.audio.mpv_ipc_engine",
         "cadence.audio.gst_engine",
         "mutagen.flac",
         "mutagen.wave",
@@ -48,6 +49,49 @@ a = Analysis(
     cipher=block_cipher,
     noarchive=False,
 )
+
+# Drop conflicting host OS shared libraries picked up from /lib or /usr/lib on Linux
+# so the frozen binary doesn't shadow Fedora/Arch/openSUSE native libs needed by libmpv.
+if sys.platform.startswith("linux"):
+    _LINUX_HOST_LIB_PREFIXES = (
+        "libstdc++.so",
+        "libgcc_s.so",
+        "libz.so",
+        "liblzma.so",
+        "libzstd.so",
+        "libcrypto.so",
+        "libssl.so",
+        "libglib-2.0.so",
+        "libgobject-2.0.so",
+        "libgio-2.0.so",
+        "libgthread-2.0.so",
+        "libgmodule-2.0.so",
+        "libdbus-1.so",
+        "libexpat.so",
+        "libffi.so",
+        "libpcre2-8.so",
+        "libwayland-",
+        "libxkbcommon",
+        "libfreetype.so",
+        "libfontconfig.so",
+        "libharfbuzz.so",
+        "libdrm.so",
+        "libasound.so",
+        "libpulse",
+        "libpipewire",
+    )
+    _PROTECTED_SRC_MARKERS = ("PyQt6", "PIL", "pillow", "site-packages", "dist-packages")
+
+    def _is_conflicting_host_lib(entry: tuple) -> bool:
+        dest_name = Path(entry[0]).name
+        src_path = str(entry[1] or "")
+        if not (src_path.startswith("/lib") or src_path.startswith("/usr/lib")):
+            return False
+        if any(marker in src_path for marker in _PROTECTED_SRC_MARKERS):
+            return False
+        return dest_name.startswith(_LINUX_HOST_LIB_PREFIXES)
+
+    a.binaries = [b for b in a.binaries if not _is_conflicting_host_lib(b)]
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 

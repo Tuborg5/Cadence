@@ -19,6 +19,7 @@ from pathlib import Path
 import requests
 from packaging.version import InvalidVersion, Version
 
+from cadence.config import sanitized_subprocess_env
 from cadence.core.models import ApplyResult, ReleaseAsset, ReleaseInfo, UpdateCheckResult
 
 logger = logging.getLogger(__name__)
@@ -352,41 +353,75 @@ def _parse_release_payload(payload: dict[str, object]) -> ReleaseInfo:
     )
 
 
-def _build_posix_update_script(downloaded_file: Path, target: Path, pid: int) -> str:
+def _build_posix_update_script(
+    downloaded_file: Path,
+    target: Path,
+    pid: int,
+    staged_pkg: Path | None = None,
+) -> str:
     """Build a safe POSIX shell script to apply a verified Linux update package."""
-    q_file = shlex.quote(str(downloaded_file))
+    q_orig = shlex.quote(str(downloaded_file))
+    pkg = staged_pkg or downloaded_file
+    q_pkg = shlex.quote(str(pkg))
     q_target = shlex.quote(str(target))
+    log_path = Path(tempfile.gettempdir()) / f"cadence_update_{pid}.log"
+    q_log = shlex.quote(str(log_path))
     lower = downloaded_file.name.lower()
     wait_line = f"while kill -0 {pid} 2>/dev/null; do sleep 0.2; done\n"
+    cleanup_line = (
+        f'rm -f {q_pkg} "$0"\n' if staged_pkg and staged_pkg != downloaded_file else 'rm -f "$0"\n'
+    )
 
     if lower.endswith(".deb"):
         return (
             "#!/bin/sh\n"
+            + f"exec >{q_log} 2>&1\n"
             + wait_line
+            + "INSTALL_RC=1\n"
             + "if command -v pkexec >/dev/null 2>&1; then\n"
-            + f"  pkexec apt-get install -y --reinstall {q_file} || pkexec dpkg -i {q_file} || xdg-open {q_file}\n"
-            + "elif command -v xdg-open >/dev/null 2>&1; then\n"
-            + f"  xdg-open {q_file}\n"
+            + f'  pkexec sh -c \'apt-get install -y --reinstall "$1" || dpkg -i "$1"\' _ {q_pkg}\n'
+            + "  INSTALL_RC=$?\n"
             + "fi\n"
-            + "if command -v cadence >/dev/null 2>&1; then\n"
+            + 'if [ "$INSTALL_RC" -eq 0 ] || [ "$INSTALL_RC" -eq 126 ] || [ "$INSTALL_RC" -eq 127 ]; then\n'
+            + "  if command -v cadence >/dev/null 2>&1; then\n"
+            + "    nohup cadence >/dev/null 2>&1 &\n"
+            + "  fi\n"
+            + "elif command -v xdg-open >/dev/null 2>&1; then\n"
+            + f"  xdg-open {q_orig}\n"
+            + "elif command -v cadence >/dev/null 2>&1; then\n"
             + "  nohup cadence >/dev/null 2>&1 &\n"
             + "fi\n"
-            + 'rm -f "$0"\n'
+            + cleanup_line
         )
 
     if lower.endswith(".rpm"):
         return (
             "#!/bin/sh\n"
+            + f"exec >{q_log} 2>&1\n"
             + wait_line
+            + "INSTALL_RC=1\n"
             + "if command -v pkexec >/dev/null 2>&1; then\n"
-            + f"  pkexec dnf install -y {q_file} || pkexec zypper --non-interactive install --allow-unsigned-rpm {q_file} || pkexec rpm -Uvh {q_file} || xdg-open {q_file}\n"
-            + "elif command -v xdg-open >/dev/null 2>&1; then\n"
-            + f"  xdg-open {q_file}\n"
+            + "  if command -v dnf >/dev/null 2>&1; then\n"
+            + f'    pkexec sh -c \'dnf install -y --nogpgcheck "$1" || dnf reinstall -y --nogpgcheck "$1" || rpm -Uvh --replacepkgs "$1"\' _ {q_pkg}\n'
+            + "    INSTALL_RC=$?\n"
+            + "  elif command -v zypper >/dev/null 2>&1; then\n"
+            + f"    pkexec zypper --non-interactive install --allow-unsigned-rpm {q_pkg}\n"
+            + "    INSTALL_RC=$?\n"
+            + "  elif command -v rpm >/dev/null 2>&1; then\n"
+            + f"    pkexec rpm -Uvh --replacepkgs {q_pkg}\n"
+            + "    INSTALL_RC=$?\n"
+            + "  fi\n"
             + "fi\n"
-            + "if command -v cadence >/dev/null 2>&1; then\n"
+            + 'if [ "$INSTALL_RC" -eq 0 ] || [ "$INSTALL_RC" -eq 126 ] || [ "$INSTALL_RC" -eq 127 ]; then\n'
+            + "  if command -v cadence >/dev/null 2>&1; then\n"
+            + "    nohup cadence >/dev/null 2>&1 &\n"
+            + "  fi\n"
+            + "elif command -v xdg-open >/dev/null 2>&1; then\n"
+            + f"  xdg-open {q_orig}\n"
+            + "elif command -v cadence >/dev/null 2>&1; then\n"
             + "  nohup cadence >/dev/null 2>&1 &\n"
             + "fi\n"
-            + 'rm -f "$0"\n'
+            + cleanup_line
         )
 
     needs_root = not os.access(target.parent, os.W_OK)
@@ -400,9 +435,10 @@ def _build_posix_update_script(downloaded_file: Path, target: Path, pid: int) ->
         return (
             "#!/bin/sh\n"
             "set -e\n"
+            + f"exec >{q_log} 2>&1\n"
             + wait_line
             + f"rm -rf {q_tmp} && mkdir -p {q_tmp}\n"
-            + f"tar -xf {q_file} -C {q_tmp}\n"
+            + f"tar -xf {q_orig} -C {q_tmp}\n"
             + f'BIN=$(find {q_tmp} -maxdepth 3 -type f -name cadence | head -n 1)\n'
             + 'if [ -n "$BIN" ]; then\n'
             + f"  {install_cmd}\n"
@@ -413,12 +449,13 @@ def _build_posix_update_script(downloaded_file: Path, target: Path, pid: int) ->
         )
 
     install_cmd = (
-        f'pkexec sh -c "cp -f {q_file} {q_target} && chmod +x {q_target}"'
+        f'pkexec sh -c "cp -f {q_orig} {q_target} && chmod +x {q_target}"'
         if needs_root
-        else f"cp -f {q_file} {q_target} && chmod +x {q_target}"
+        else f"cp -f {q_orig} {q_target} && chmod +x {q_target}"
     )
     return (
         "#!/bin/sh\n"
+        + f"exec >{q_log} 2>&1\n"
         + wait_line
         + f"{install_cmd}\n"
         + f"nohup {q_target} >/dev/null 2>&1 &\n"
@@ -656,9 +693,10 @@ class GitHubUpdater:
             )
 
         # POSIX (Linux AppImage / frozen binary or macOS)
+        clean_env = sanitized_subprocess_env()
         target = Path(appimage_path) if appimage_path else Path(sys.executable)
         if downloaded_file.suffix.lower() in (".dmg", ".pkg"):
-            subprocess.Popen(["open", str(downloaded_file)], close_fds=True)
+            subprocess.Popen(["open", str(downloaded_file)], close_fds=True, env=clean_env)
             return ApplyResult(
                 success=True,
                 should_quit=True,
@@ -666,15 +704,27 @@ class GitHubUpdater:
                 file_path=str(downloaded_file),
             )
 
-        if downloaded_file.suffix.lower() not in (".deb", ".rpm", ".gz", ".tgz", ".xz"):
+        staged_pkg: Path | None = None
+        suffix_lower = downloaded_file.suffix.lower()
+        if suffix_lower in (".deb", ".rpm"):
+            staged_pkg = Path(tempfile.gettempdir()) / f"cadence_pkg_{pid}_{downloaded_file.name}"
+            shutil.copy2(downloaded_file, staged_pkg)
+            staged_pkg.chmod(0o644)
+        elif suffix_lower not in (".gz", ".tgz", ".xz"):
             downloaded_file.chmod(downloaded_file.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP)
+
         script = Path(tempfile.gettempdir()) / f"cadence_update_{pid}.sh"
         script.write_text(
-            _build_posix_update_script(downloaded_file, target, pid),
+            _build_posix_update_script(downloaded_file, target, pid, staged_pkg=staged_pkg),
             encoding="utf-8",
         )
         script.chmod(0o755)
-        subprocess.Popen(["/bin/sh", str(script)], start_new_session=True, close_fds=True)
+        subprocess.Popen(
+            ["/bin/sh", str(script)],
+            start_new_session=True,
+            close_fds=True,
+            env=clean_env,
+        )
         return ApplyResult(
             success=True,
             should_quit=True,

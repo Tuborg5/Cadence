@@ -1,14 +1,30 @@
-"""NowPlayingView — dedicated DAP audiophile stage with technical telemetry matrix."""
+"""NowPlayingView — dedicated DAP audiophile stage with telemetry and full playback queue."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 
-from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PyQt6.QtCore import QPoint, Qt, pyqtSignal
+from PyQt6.QtGui import QColor, QFont
+from PyQt6.QtWidgets import (
+    QAbstractItemView,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QMenu,
+    QPushButton,
+    QStackedWidget,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
 
-from cadence.core.models import Track, format_bitrate, format_duration, format_sample_rate
-from cadence.ui.theme import CHARCOAL, ThemePalette
+from cadence.core.models import RepeatMode, Track, format_bitrate, format_duration, format_sample_rate
+from cadence.ui.theme import CHARCOAL, ThemePalette, mono_font_family
 from cadence.ui.widgets.album_art import AlbumArtFrame
 from cadence.ui.widgets.spec_badge import SpecBadge
 
@@ -32,7 +48,11 @@ class _TelemetryCell(QFrame):
 
 
 class NowPlayingView(QWidget):
-    """Focused hardware DAP deck showing cover art, metadata, and audio signal specs."""
+    """Focused hardware DAP deck showing cover art, telemetry specs, and full queue."""
+
+    queue_track_activated = pyqtSignal(int)  # real queue_index
+    queue_remove_requested = pyqtSignal(int)  # real queue_index
+    queue_clear_requested = pyqtSignal()
 
     def __init__(
         self,
@@ -44,21 +64,26 @@ class NowPlayingView(QWidget):
         super().__init__(parent)
         self._palette = palette
         self._backend_name = backend_name
+        self._queue_entries: list[tuple[int, Track]] = []
+        self._active_row: int = -1
+        self._shuffle: bool = False
+        self._repeat_mode: RepeatMode = RepeatMode.OFF
+
         self.setObjectName("StageCanvas")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(36, 28, 36, 24)
-        outer.setSpacing(24)
+        outer.setContentsMargins(32, 20, 32, 18)
+        outer.setSpacing(18)
 
         top_row = QHBoxLayout()
-        top_row.setSpacing(32)
+        top_row.setSpacing(28)
 
-        self._art = AlbumArtFrame(art_cache_dir, size=292, palette=palette)
+        self._art = AlbumArtFrame(art_cache_dir, size=248, palette=palette)
         top_row.addWidget(self._art, 0, Qt.AlignmentFlag.AlignTop)
 
         meta_col = QVBoxLayout()
-        meta_col.setSpacing(8)
+        meta_col.setSpacing(7)
         meta_col.setAlignment(Qt.AlignmentFlag.AlignTop)
 
         legend = QLabel("NOW PLAYING  //  SIGNAL MONITOR")
@@ -66,12 +91,12 @@ class NowPlayingView(QWidget):
         meta_col.addWidget(legend)
 
         self._title = QLabel("NO TRACK LOADED")
-        self._title.setStyleSheet("font-size: 28px; font-weight: 700;")
+        self._title.setStyleSheet("font-size: 26px; font-weight: 700;")
         self._title.setWordWrap(True)
         meta_col.addWidget(self._title)
 
-        self._artist = QLabel("Select a track from Library, Albums, or Playlists")
-        self._artist.setStyleSheet("font-size: 16px; font-weight: 500;")
+        self._artist = QLabel("Select a track from Library, Albums, Artists, or Playlists")
+        self._artist.setStyleSheet("font-size: 15px; font-weight: 500;")
         self._artist.setObjectName("SecondaryText")
         meta_col.addWidget(self._artist)
 
@@ -79,14 +104,14 @@ class NowPlayingView(QWidget):
         self._album.setObjectName("MutedText")
         meta_col.addWidget(self._album)
 
-        meta_col.addSpacing(8)
+        meta_col.addSpacing(6)
         self._spec_badge = SpecBadge(palette)
         badge_row = QHBoxLayout()
         badge_row.addWidget(self._spec_badge)
         badge_row.addStretch(1)
         meta_col.addLayout(badge_row)
 
-        meta_col.addSpacing(14)
+        meta_col.addSpacing(10)
 
         # Recessed 2x3 telemetry matrix
         grid = QGridLayout()
@@ -109,36 +134,95 @@ class NowPlayingView(QWidget):
         top_row.addLayout(meta_col, 1)
         outer.addLayout(top_row)
 
-        # Up Next strip
-        up_plate = QFrame()
-        up_plate.setObjectName("RecessedPlate")
-        up_layout = QHBoxLayout(up_plate)
-        up_layout.setContentsMargins(14, 10, 14, 10)
-        up_layout.setSpacing(14)
-        lbl = QLabel("NEXT IN QUEUE")
-        lbl.setObjectName("SectionLegend")
-        self._next_label = QLabel("—")
-        self._next_label.setObjectName("MonoReadoutBright")
-        self._next_dur = QLabel("")
-        self._next_dur.setObjectName("MonoReadout")
-        up_layout.addWidget(lbl)
-        up_layout.addWidget(self._next_label, 1)
-        up_layout.addWidget(self._next_dur)
-        outer.addWidget(up_plate)
+        # Full playback queue plate
+        queue_plate = QFrame()
+        queue_plate.setObjectName("RecessedPlate")
+        ql = QVBoxLayout(queue_plate)
+        ql.setContentsMargins(0, 0, 0, 0)
+        ql.setSpacing(0)
 
-        outer.addStretch(1)
+        hdr = QHBoxLayout()
+        hdr.setContentsMargins(14, 8, 12, 8)
+        hdr.setSpacing(10)
+        q_legend = QLabel("QUEUE")
+        q_legend.setObjectName("SectionLegend")
+        self._queue_summary = QLabel("EMPTY")
+        self._queue_summary.setObjectName("MonoReadout")
+        self._btn_clear_queue = QPushButton("CLEAR")
+        self._btn_clear_queue.setObjectName("GhostButton")
+        self._btn_clear_queue.setToolTip("Clear playback queue")
+        self._btn_clear_queue.setEnabled(False)
+        self._btn_clear_queue.clicked.connect(self.queue_clear_requested.emit)
+        hdr.addWidget(q_legend)
+        hdr.addWidget(self._queue_summary)
+        hdr.addStretch(1)
+        hdr.addWidget(self._btn_clear_queue)
+        ql.addLayout(hdr)
+
+        divider = QFrame()
+        divider.setObjectName("HairlineH")
+        ql.addWidget(divider)
+
+        self._queue_stack = QStackedWidget()
+
+        # Page 0: Full queue table
+        self._queue_table = QTableWidget(0, 6)
+        self._queue_table.setHorizontalHeaderLabels(("#", "TITLE", "ARTIST", "ALBUM", "FORMAT", "TIME"))
+        self._queue_table.setAlternatingRowColors(True)
+        self._queue_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self._queue_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self._queue_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self._queue_table.setShowGrid(False)
+        self._queue_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self._queue_table.customContextMenuRequested.connect(self._show_queue_context_menu)
+        self._queue_table.cellDoubleClicked.connect(self._on_queue_double_click)
+        vh = self._queue_table.verticalHeader()
+        assert vh is not None
+        vh.setVisible(False)
+        vh.setDefaultSectionSize(32)
+        hh = self._queue_table.horizontalHeader()
+        assert hh is not None
+        hh.setHighlightSections(False)
+        hh.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        self._queue_table.setColumnWidth(0, 46)
+        hh.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        hh.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
+        self._queue_table.setColumnWidth(2, 170)
+        hh.setSectionResizeMode(3, QHeaderView.ResizeMode.Interactive)
+        self._queue_table.setColumnWidth(3, 170)
+        hh.setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
+        self._queue_table.setColumnWidth(4, 120)
+        hh.setSectionResizeMode(5, QHeaderView.ResizeMode.Fixed)
+        self._queue_table.setColumnWidth(5, 72)
+        self._queue_stack.addWidget(self._queue_table)
+
+        # Page 1: Empty queue state
+        empty_box = QWidget()
+        el = QVBoxLayout(empty_box)
+        el.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_lbl = QLabel("Queue is empty — select a track from Library, Albums, Artists, or Playlists.")
+        empty_lbl.setObjectName("SecondaryText")
+        empty_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        el.addWidget(empty_lbl)
+        self._queue_stack.addWidget(empty_box)
+        self._queue_stack.setCurrentIndex(1)
+
+        ql.addWidget(self._queue_stack, 1)
+        outer.addWidget(queue_plate, 1)
 
     def set_palette(self, palette: ThemePalette) -> None:
         self._palette = palette
         self._art.set_palette(palette)
         self._spec_badge.set_palette(palette)
+        self._render_queue()
 
     def set_track(self, track: Track | None, next_track: Track | None = None) -> None:
+        _ = next_track  # kept for backwards compatibility
         self._art.set_artwork(track.artwork_hash if track else None)
         self._spec_badge.set_track(track)
         if track is None:
             self._title.setText("NO TRACK LOADED")
-            self._artist.setText("Select a track from Library, Albums, or Playlists")
+            self._artist.setText("Select a track from Library, Albums, Artists, or Playlists")
             self._album.setText("")
             self._cell_codec.set_value("—")
             self._cell_sr.set_value("—")
@@ -159,9 +243,125 @@ class NowPlayingView(QWidget):
             ch_str = "Stereo (2.0)" if ch == 2 else ("Mono (1.0)" if ch == 1 else (f"{ch} ch" if ch else "—"))
             self._cell_ch.set_value(ch_str)
 
-        if next_track is not None:
-            self._next_label.setText(f"{next_track.artist} — {next_track.title}")
-            self._next_dur.setText(f"{next_track.spec_short_text}  •  {format_duration(next_track.duration)}")
-        else:
-            self._next_label.setText("End of queue")
-            self._next_dur.setText("")
+    def set_queue(
+        self,
+        entries: Sequence[tuple[int, Track]],
+        active_row: int,
+        shuffle: bool = False,
+        repeat_mode: RepeatMode = RepeatMode.OFF,
+    ) -> None:
+        self._queue_entries = list(entries)
+        self._active_row = active_row
+        self._shuffle = shuffle
+        self._repeat_mode = repeat_mode
+        self._render_queue()
+
+    def _render_queue(self) -> None:
+        has_items = bool(self._queue_entries)
+        self._btn_clear_queue.setEnabled(has_items)
+
+        if not has_items:
+            self._queue_summary.setText("EMPTY")
+            self._queue_table.setRowCount(0)
+            self._queue_stack.setCurrentIndex(1)
+            return
+
+        total_dur = sum(t.duration for _qi, t in self._queue_entries)
+        count = len(self._queue_entries)
+        summary_parts = [f"{count} {'TRACK' if count == 1 else 'TRACKS'}", format_duration(total_dur)]
+        if self._shuffle:
+            summary_parts.append("SHUFFLE")
+        if self._repeat_mode == RepeatMode.ALL:
+            summary_parts.append("REPEAT ALL")
+        elif self._repeat_mode == RepeatMode.ONE:
+            summary_parts.append("REPEAT ONE")
+        self._queue_summary.setText("  •  ".join(summary_parts))
+
+        p = self._palette
+        mono = QFont(mono_font_family(), 10)
+        mono_bold = QFont(mono_font_family(), 10)
+        mono_bold.setWeight(QFont.Weight.DemiBold)
+
+        self._queue_stack.setCurrentIndex(0)
+        self._queue_table.setRowCount(count)
+        for row, (queue_idx, track) in enumerate(self._queue_entries):
+            is_active = row == self._active_row
+            is_played = self._active_row >= 0 and row < self._active_row
+
+            num_text = "▶" if is_active else f"{row + 1:02d}"
+            it_num = QTableWidgetItem(num_text)
+            it_num.setData(Qt.ItemDataRole.UserRole, queue_idx)
+            it_num.setFont(mono_bold if is_active else mono)
+            it_num.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+
+            it_title = QTableWidgetItem(track.title)
+            it_artist = QTableWidgetItem(track.artist)
+            it_album = QTableWidgetItem(track.album)
+
+            it_fmt = QTableWidgetItem(track.spec_short_text)
+            it_fmt.setFont(mono_bold if (track.is_hires and not is_played) else mono)
+            it_fmt.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
+            it_dur = QTableWidgetItem(format_duration(track.duration))
+            it_dur.setFont(mono)
+            it_dur.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
+            if is_active:
+                accent_c = QColor(p.accent)
+                pri_c = QColor(p.text_primary)
+                it_num.setForeground(accent_c)
+                it_title.setForeground(accent_c)
+                it_artist.setForeground(pri_c)
+                it_album.setForeground(pri_c)
+                it_fmt.setForeground(accent_c if track.is_hires else QColor(p.text_secondary))
+                it_dur.setForeground(pri_c)
+            elif is_played:
+                muted_c = QColor(p.text_muted)
+                it_num.setForeground(muted_c)
+                it_title.setForeground(muted_c)
+                it_artist.setForeground(muted_c)
+                it_album.setForeground(muted_c)
+                it_fmt.setForeground(muted_c)
+                it_dur.setForeground(muted_c)
+            else:
+                sec_c = QColor(p.text_secondary)
+                it_num.setForeground(QColor(p.text_muted))
+                it_title.setForeground(QColor(p.text_primary))
+                it_artist.setForeground(sec_c)
+                it_album.setForeground(sec_c)
+                it_fmt.setForeground(QColor(p.accent if track.is_hires else p.text_muted))
+                it_dur.setForeground(sec_c)
+
+            self._queue_table.setItem(row, 0, it_num)
+            self._queue_table.setItem(row, 1, it_title)
+            self._queue_table.setItem(row, 2, it_artist)
+            self._queue_table.setItem(row, 3, it_album)
+            self._queue_table.setItem(row, 4, it_fmt)
+            self._queue_table.setItem(row, 5, it_dur)
+
+        if 0 <= self._active_row < self._queue_table.rowCount():
+            active_item = self._queue_table.item(self._active_row, 0)
+            if active_item is not None:
+                self._queue_table.scrollToItem(active_item, QAbstractItemView.ScrollHint.PositionAtCenter)
+
+    def _on_queue_double_click(self, row: int, _col: int) -> None:
+        if 0 <= row < len(self._queue_entries):
+            queue_idx = self._queue_entries[row][0]
+            self.queue_track_activated.emit(queue_idx)
+
+    def _show_queue_context_menu(self, pos: QPoint) -> None:
+        row = self._queue_table.rowAt(pos.y())
+        if not (0 <= row < len(self._queue_entries)):
+            return
+        queue_idx = self._queue_entries[row][0]
+        menu = QMenu(self)
+        act_play = menu.addAction("Play Now")
+        act_remove = menu.addAction("Remove from Queue")
+        viewport = self._queue_table.viewport()
+        if viewport is None:
+            return
+        chosen = menu.exec(viewport.mapToGlobal(pos))
+        if chosen == act_play:
+            self.queue_track_activated.emit(queue_idx)
+        elif chosen == act_remove:
+            self.queue_remove_requested.emit(queue_idx)

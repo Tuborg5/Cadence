@@ -59,6 +59,31 @@ class QueueManager:
             return []
         return list(self._tracks[self._current_index + 1 :])
 
+    def ordered_queue(self) -> tuple[list[tuple[int, Track]], int]:
+        """Return ``(entries, active_row)`` in playback order.
+
+        Each entry is ``(queue_index, track)`` where ``queue_index`` is the
+        track's index inside the underlying queue list.
+        """
+        if not self._tracks:
+            return [], -1
+        if self._shuffle:
+            if not self._shuffle_order:
+                self._rebuild_shuffle_order(anchor_index=self._current_index)
+            entries = [(i, self._tracks[i]) for i in self._shuffle_order if 0 <= i < len(self._tracks)]
+            active_row = -1
+            if 0 <= self._shuffle_pos < len(entries) and entries[self._shuffle_pos][0] == self._current_index:
+                active_row = self._shuffle_pos
+            else:
+                for row, (queue_idx, _track) in enumerate(entries):
+                    if queue_idx == self._current_index:
+                        active_row = row
+                        break
+            return entries, active_row
+        entries = list(enumerate(self._tracks))
+        active_row = self._current_index if 0 <= self._current_index < len(entries) else -1
+        return entries, active_row
+
     # ── Mutations ────────────────────────────────────────────────────────────
 
     def set_queue(self, tracks: Sequence[Track], start_index: int = 0) -> Track | None:

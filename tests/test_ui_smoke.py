@@ -76,6 +76,17 @@ class UiSmokeTests(unittest.TestCase):
             duration=0.6,
             cover_bytes=art1,
         )
+        create_flac_track(
+            music_dir / "Klangwerk" / "Signal Lab" / "01.flac",
+            title="Phase Drift",
+            artist="Klangwerk",
+            album="Signal Lab",
+            track_no=1,
+            sample_rate=96000,
+            bits=24,
+            duration=0.5,
+            cover_bytes=art3,
+        )
         create_wav_track(
             music_dir / "Braun Ensemble" / "SK4 Sessions" / "01.wav",
             title="Dieter's Nocturne",
@@ -173,7 +184,7 @@ class UiSmokeTests(unittest.TestCase):
         self.assertEqual(len(self.win.library_view.current_tracks()), 1)
         self.win._search_input.setText("")
         self.app.processEvents()
-        self.assertEqual(len(self.win.library_view.current_tracks()), 6)
+        self.assertEqual(len(self.win.library_view.current_tracks()), 7)
 
         # Optional screenshot export when CADENCE_SCREENSHOT_DIR is set
         shot_dir = os.environ.get("CADENCE_SCREENSHOT_DIR")
@@ -187,19 +198,39 @@ class UiSmokeTests(unittest.TestCase):
             self.app.processEvents()
             self.win.grab().save(str(out / "02_albums_charcoal.png"))
 
+            self.win.navigate_to("artists")
+            self.app.processEvents()
+            klang_idx = next(i for i, a in enumerate(self.win.artists_view._artists) if a.name == "Klangwerk")
+            self.win.artists_view._artist_list.setCurrentRow(klang_idx)
+            self.app.processEvents()
+            self.win.grab().save(str(out / "03_artists_grid_charcoal.png"))
+
+            self.win.artists_view.open_album(self.win.artists_view.albums()[0])
+            self.app.processEvents()
+            self.win.grab().save(str(out / "04_artists_detail_charcoal.png"))
+
             self.win.navigate_to("now_playing")
             self.app.processEvents()
-            self.win.grab().save(str(out / "03_now_playing_charcoal.png"))
+            self.win.grab().save(str(out / "05_now_playing_charcoal.png"))
 
             self.win.navigate_to("settings")
             self.app.processEvents()
-            self.win.grab().save(str(out / "04_settings_charcoal.png"))
+            self.win.grab().save(str(out / "06_settings_charcoal.png"))
 
             self.win.apply_theme("aluminum", persist=False)
+            self.win.navigate_to("artists")
+            self.win.artists_view._show_artist_albums()
+            self.app.processEvents()
+            self.win.grab().save(str(out / "07_artists_grid_aluminum.png"))
+
+            self.win.navigate_to("now_playing")
+            self.app.processEvents()
+            self.win.grab().save(str(out / "08_now_playing_aluminum.png"))
+
             self.win.navigate_to("library")
             self.win.toggle_queue_panel()
             self.app.processEvents()
-            self.win.grab().save(str(out / "05_library_aluminum.png"))
+            self.win.grab().save(str(out / "09_library_aluminum.png"))
         else:
             for view in ("albums", "artists", "now_playing", "settings", "library"):
                 self.win.navigate_to(view)
@@ -228,6 +259,100 @@ class UiSmokeTests(unittest.TestCase):
             self.assertFalse(self.win._active_workers)
             self.assertIsNone(self.win._scan_worker)
             self.assertIsNone(self.win._update_worker)
+
+    def test_artists_tab_album_grid_and_detail_navigation(self) -> None:
+        self.win.show()
+        self.win.navigate_to("artists")
+        self.app.processEvents()
+
+        av = self.win.artists_view
+        self.assertFalse(av.is_detail_open())
+        self.assertGreaterEqual(len(av.albums()), 1)
+
+        klang_idx = next(i for i, a in enumerate(av._artists) if a.name == "Klangwerk")
+        av._artist_list.setCurrentRow(klang_idx)
+        self.app.processEvents()
+        self.assertFalse(av.is_detail_open())
+        albums = av.albums()
+        self.assertEqual(len(albums), 2)
+        self.assertEqual({a.album for a in albums}, {"Analog Reference", "Signal Lab"})
+
+        analog = next(a for a in albums if a.album == "Analog Reference")
+        av.open_album(analog)
+        self.app.processEvents()
+        self.assertTrue(av.is_detail_open())
+        self.assertEqual(av._detail_pane._detail_table.rowCount(), 2)
+
+        # Double-clicking a track plays that album track through controller
+        av._detail_pane._detail_table.cellDoubleClicked.emit(1, 1)
+        self.app.processEvents()
+        cur = self.controller.current_track
+        assert cur is not None
+        self.assertEqual(cur.title, "Tape Bias Calibration")
+
+        # Back button returns to the artist's album grid
+        av._detail_pane._btn_back.click()
+        self.app.processEvents()
+        self.assertFalse(av.is_detail_open())
+
+        # Opening detail then switching artist resets back to album grid
+        av.open_album(analog)
+        self.app.processEvents()
+        self.assertTrue(av.is_detail_open())
+        other_idx = next(i for i, a in enumerate(av._artists) if a.name != "Klangwerk")
+        av._artist_list.setCurrentRow(other_idx)
+        self.app.processEvents()
+        self.assertFalse(av.is_detail_open())
+        self.assertGreaterEqual(len(av.albums()), 1)
+
+    def test_now_playing_displays_full_queue_and_interactions(self) -> None:
+        self.win.show()
+        self.win.navigate_to("now_playing")
+        self.app.processEvents()
+
+        npv = self.win.now_playing_view
+        table = npv._queue_table
+        self.assertEqual(table.rowCount(), 7)
+        self.assertEqual(npv._queue_stack.currentIndex(), 0)
+        it0 = table.item(0, 0)
+        assert it0 is not None
+        self.assertEqual(it0.text(), "▶")
+        self.assertIn("7 TRACKS", npv._queue_summary.text())
+
+        # Double-clicking row 3 activates that queued track
+        target_title = self.controller.queue.tracks[3].title
+        table.cellDoubleClicked.emit(3, 1)
+        self.app.processEvents()
+        cur = self.controller.current_track
+        assert cur is not None
+        self.assertEqual(cur.title, target_title)
+        it3 = table.item(3, 0)
+        assert it3 is not None
+        self.assertEqual(it3.text(), "▶")
+
+        # Shuffle updates queue summary and anchors active track at visual row 0
+        self.controller.toggle_shuffle()
+        self.app.processEvents()
+        self.assertIn("SHUFFLE", npv._queue_summary.text())
+        it_shuf0 = table.item(0, 0)
+        assert it_shuf0 is not None
+        self.assertEqual(it_shuf0.text(), "▶")
+        it_shuf0_title = table.item(0, 1)
+        assert it_shuf0_title is not None
+        self.assertEqual(it_shuf0_title.text(), target_title)
+
+        # Removing a track shrinks the queue table
+        self.controller.remove_from_queue(0)
+        self.app.processEvents()
+        self.assertEqual(table.rowCount(), 6)
+
+        # Clearing empties the queue and switches to empty state
+        npv._btn_clear_queue.click()
+        self.app.processEvents()
+        self.assertEqual(table.rowCount(), 0)
+        self.assertEqual(npv._queue_stack.currentIndex(), 1)
+        self.assertEqual(npv._queue_summary.text(), "EMPTY")
+        self.assertFalse(npv._btn_clear_queue.isEnabled())
 
     def test_app_icon_assets_load(self) -> None:
         for name in ("cadence.svg", "cadence.png", "cadence_256.png", "cadence.ico", "cadence.icns"):

@@ -264,7 +264,7 @@ class MainWindow(QMainWindow):
         self._stack = QStackedWidget()
         self.library_view = LibraryView(self._db, self._palette)
         self.albums_view = AlbumsView(self._db, self._paths.art_cache_dir, self._palette)
-        self.artists_view = ArtistsView(self._db, self._palette)
+        self.artists_view = ArtistsView(self._db, self._paths.art_cache_dir, self._palette)
         self.now_playing_view = NowPlayingView(
             self._paths.art_cache_dir, self._controller.backend_name, self._palette
         )
@@ -415,6 +415,9 @@ class MainWindow(QMainWindow):
 
         self.albums_view.play_requested.connect(lambda trks, i, sh: c.play_tracks(trks, i, shuffle=sh))
         self.artists_view.play_requested.connect(lambda trks, i, sh: c.play_tracks(trks, i, shuffle=sh))
+        self.now_playing_view.queue_track_activated.connect(c.play_queue_index)
+        self.now_playing_view.queue_remove_requested.connect(c.remove_from_queue)
+        self.now_playing_view.queue_clear_requested.connect(c.clear_queue)
         self.playlist_view.play_requested.connect(lambda trks, i, sh: c.play_tracks(trks, i, shuffle=sh))
         self.playlist_view.playlists_changed.connect(self._refresh_playlists_sidebar)
         self.playlist_view.playlist_deleted.connect(lambda _pid: self.navigate_to("library"))
@@ -643,11 +646,21 @@ class MainWindow(QMainWindow):
         self._on_track_changed(self._controller.current_track)
         self._on_state_changed(self._controller.state)
 
+    def _sync_now_playing_queue(self) -> None:
+        entries, active_row = self._controller.queue.ordered_queue()
+        self.now_playing_view.set_queue(
+            entries,
+            active_row,
+            shuffle=self._controller.queue.shuffle,
+            repeat_mode=self._controller.queue.repeat_mode,
+        )
+
     def _on_track_changed(self, track: Track | None) -> None:
         self._deck_art.set_artwork(track.artwork_hash if track else None)
         self._deck_spec.set_track(track)
         self.library_view.set_active_track(track)
-        self.now_playing_view.set_track(track, self._controller.queue.peek_next())
+        self.now_playing_view.set_track(track)
+        self._sync_now_playing_queue()
 
         if track is None:
             self._deck_title.setText("No track loaded")
@@ -676,10 +689,8 @@ class MainWindow(QMainWindow):
         self._seek_bar.set_progress(pos, dur)
 
     def _on_queue_changed(self) -> None:
-        self.now_playing_view.set_track(
-            self._controller.current_track,
-            self._controller.queue.peek_next(),
-        )
+        self.now_playing_view.set_track(self._controller.current_track)
+        self._sync_now_playing_queue()
         if self.queue_panel.isVisible():
             self.queue_panel.refresh()
 
@@ -694,6 +705,7 @@ class MainWindow(QMainWindow):
         else:
             self._btn_repeat.set_icon_name("repeat")
             self._btn_repeat.set_led_active(False)
+        self._sync_now_playing_queue()
 
     def _on_playback_error(self, message: str) -> None:
         logger.warning("Playback error: %s", message)

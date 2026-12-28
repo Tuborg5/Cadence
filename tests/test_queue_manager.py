@@ -74,3 +74,30 @@ class QueueManagerTests(unittest.TestCase):
         qm.move(qm.current_index, 0)
         self.assertEqual(qm.current_index, 0)
         self.assertEqual(qm.current_track().id, active.id)  # type: ignore[union-attr]
+
+    def test_ordered_queue_linear_and_shuffled(self) -> None:
+        qm = QueueManager(rng=random.Random(7))
+        entries, active_row = qm.ordered_queue()
+        self.assertEqual(entries, [])
+        self.assertEqual(active_row, -1)
+
+        qm.set_queue([_trk(1), _trk(2), _trk(3), _trk(4)], start_index=2)
+        entries, active_row = qm.ordered_queue()
+        self.assertEqual([qi for qi, _t in entries], [0, 1, 2, 3])
+        self.assertEqual([t.id for _qi, t in entries], [1, 2, 3, 4])
+        self.assertEqual(active_row, 2)
+
+        qm.set_shuffle(True)
+        shuf_entries, shuf_active = qm.ordered_queue()
+        self.assertEqual(shuf_active, 0)
+        self.assertEqual(shuf_entries[0][0], 2)
+        self.assertEqual(shuf_entries[0][1].id, 3)
+        self.assertEqual({qi for qi, _t in shuf_entries}, {0, 1, 2, 3})
+
+        # Advancing moves active_row monotonically along shuffled order
+        nxt = qm.commit_advance()
+        assert nxt is not None
+        shuf_entries2, shuf_active2 = qm.ordered_queue()
+        self.assertEqual(shuf_active2, 1)
+        self.assertEqual(shuf_entries2[1][1].id, nxt.id)
+        self.assertEqual(qm.current_index, shuf_entries2[1][0])

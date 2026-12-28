@@ -13,7 +13,7 @@ from PyQt6.QtCore import QObject, QThread, pyqtSignal
 from cadence.config import SUPPORTED_EXTENSIONS
 from cadence.core.models import FolderEntry, ScanProgress, ScanResult, Track
 from cadence.library.database import LibraryDatabase
-from cadence.library.metadata import extract_track_metadata
+from cadence.library.metadata import extract_track_metadata, find_folder_artwork
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +66,7 @@ class LibraryScanner:
 
         discovered: list[tuple[FolderEntry, Path]] = []
         existing_by_folder: dict[int, dict[str, tuple[float, int]]] = {}
+        missing_art_by_folder: dict[int, set[str]] = {}
 
         for folder in target_folders:
             if cancel_event and cancel_event.is_set():
@@ -74,6 +75,7 @@ class LibraryScanner:
                 )
             root = Path(folder.path)
             existing_by_folder[folder.id] = self._db.get_file_index_map(folder.id)
+            missing_art_by_folder[folder.id] = self._db.get_missing_artwork_paths(folder.id)
             if not root.exists():
                 logger.warning("Watched folder does not exist: %s", root)
                 continue
@@ -83,6 +85,7 @@ class LibraryScanner:
         total = len(discovered)
         seen_paths_by_folder: dict[int, set[str]] = {f.id: set() for f in target_folders}
         batch: list[Track] = []
+        artwork_updates: list[tuple[str, str]] = []
         folder_art_cache: dict[Path, str | None] = {}
 
         added = 0
@@ -107,14 +110,32 @@ class LibraryScanner:
                 failed += 1
                 continue
 
+            folder_root = Path(folder.path)
             if prev is not None and abs(prev[0] - stat.st_mtime) < 1e-3 and prev[1] == stat.st_size:
-                skipped += 1
+                if path_str in missing_art_by_folder[folder.id]:
+                    art_hash = find_folder_artwork(
+                        file_path.parent,
+                        self._art_cache_dir,
+                        folder_art_cache,
+                        stop_dir=folder_root,
+                    )
+                    if art_hash is not None:
+                        artwork_updates.append((art_hash, path_str))
+                        updated += 1
+                        if len(artwork_updates) >= _BATCH_SIZE:
+                            self._db.update_tracks_artwork_batch(artwork_updates)
+                            artwork_updates.clear()
+                    else:
+                        skipped += 1
+                else:
+                    skipped += 1
             else:
                 track = extract_track_metadata(
                     file_path,
                     self._art_cache_dir,
                     folder_art_cache=folder_art_cache,
                     folder_id=folder.id,
+                    stop_dir=folder_root,
                 )
                 if track is None:
                     failed += 1
@@ -143,6 +164,8 @@ class LibraryScanner:
 
         if batch:
             self._db.upsert_tracks_batch(batch)
+        if artwork_updates:
+            self._db.update_tracks_artwork_batch(artwork_updates)
 
         removed = 0
         if not cancelled:

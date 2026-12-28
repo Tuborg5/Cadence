@@ -158,3 +158,129 @@ class MetadataAndScannerTests(unittest.TestCase):
         res3 = self.scanner.scan_folders()
         self.assertEqual(res3.removed, 1)
         self.assertEqual(self.db.get_library_stats().track_count, 5)
+
+    def test_flac_folder_artwork_fallback_priority_and_rescan_recovery(self) -> None:
+        img_a = make_cover_png(bg=(20, 40, 60), accent=(232, 106, 23), label="SCAN")
+        img_b = make_cover_jpg(bg=(70, 30, 20), accent=(240, 190, 90), label="COVR")
+        img_c = make_cover_jpg(bg=(30, 60, 30), accent=(180, 220, 120), label="BACK")
+
+        # 1. Arbitrary filename (no cover.jpg / folder.jpg) + BMP extension
+        alb_any = self.music_dir / "AnyName"
+        alb_any.mkdir(parents=True, exist_ok=True)
+        (alb_any / "Album Scan 01.png").write_bytes(img_a)
+        f_any = create_flac_track(
+            alb_any / "01.flac",
+            title="Arbitrary Cover",
+            artist="Artist",
+            album="AnyName",
+            track_no=1,
+        )
+        t_any = extract_track_metadata(f_any, self.art_dir)
+        assert t_any is not None
+        self.assertIsNotNone(t_any.artwork_hash)
+
+        alb_bmp = self.music_dir / "BmpAlbum"
+        alb_bmp.mkdir(parents=True, exist_ok=True)
+        from PIL import Image
+        import io
+
+        bmp_buf = io.BytesIO()
+        Image.new("RGB", (64, 64), (90, 40, 30)).save(bmp_buf, format="BMP")
+        (alb_bmp / "my_art.bmp").write_bytes(bmp_buf.getvalue())
+        f_bmp = create_flac_track(
+            alb_bmp / "01.flac",
+            title="BMP Art",
+            artist="Artist",
+            album="BmpAlbum",
+            track_no=1,
+        )
+        t_bmp = extract_track_metadata(f_bmp, self.art_dir)
+        assert t_bmp is not None
+        self.assertIsNotNone(t_bmp.artwork_hash)
+
+        # 2. Priority: cover.png wins over random.jpg; front_cover.jpg wins over back.jpg
+        alb_prio = self.music_dir / "Priority"
+        alb_prio.mkdir(parents=True, exist_ok=True)
+        (alb_prio / "random.jpg").write_bytes(img_c)
+        (alb_prio / "cover.png").write_bytes(img_a)
+        f_prio = create_flac_track(alb_prio / "01.flac", title="P1", artist="A", album="Priority")
+        t_prio = extract_track_metadata(f_prio, self.art_dir)
+        assert t_prio is not None
+        self.assertEqual(t_prio.artwork_hash, t_any.artwork_hash)
+
+        alb_kw = self.music_dir / "Keywords"
+        alb_kw.mkdir(parents=True, exist_ok=True)
+        (alb_kw / "back.jpg").write_bytes(img_c)
+        (alb_kw / "front_cover.jpg").write_bytes(img_b)
+        f_kw = create_flac_track(alb_kw / "01.flac", title="KW", artist="A", album="Keywords")
+        t_kw = extract_track_metadata(f_kw, self.art_dir)
+        assert t_kw is not None
+
+        alb_cov_ref = self.music_dir / "CovRef"
+        alb_cov_ref.mkdir(parents=True, exist_ok=True)
+        (alb_cov_ref / "cover.jpg").write_bytes(img_b)
+        f_ref = create_flac_track(alb_cov_ref / "01.flac", title="Ref", artist="A", album="CovRef")
+        t_ref = extract_track_metadata(f_ref, self.art_dir)
+        assert t_ref is not None
+        self.assertEqual(t_kw.artwork_hash, t_ref.artwork_hash)
+
+        # 3. Corrupt cover.jpg is skipped in favor of valid sibling png
+        alb_corrupt = self.music_dir / "Corrupt"
+        alb_corrupt.mkdir(parents=True, exist_ok=True)
+        (alb_corrupt / "cover.jpg").write_bytes(b"not an image")
+        (alb_corrupt / "sleeve.png").write_bytes(img_a)
+        f_corrupt = create_flac_track(alb_corrupt / "01.flac", title="C1", artist="A", album="Corrupt")
+        t_corrupt = extract_track_metadata(f_corrupt, self.art_dir)
+        assert t_corrupt is not None
+        self.assertEqual(t_corrupt.artwork_hash, t_any.artwork_hash)
+
+        # 4. Artwork subfolder fallback (Album/Artwork/cover_scan.jpg)
+        alb_sub = self.music_dir / "WithSub"
+        (alb_sub / "Artwork").mkdir(parents=True, exist_ok=True)
+        (alb_sub / "Artwork" / "cover_scan.jpg").write_bytes(img_b)
+        f_sub = create_flac_track(alb_sub / "01.flac", title="Sub", artist="A", album="WithSub")
+        t_sub = extract_track_metadata(f_sub, self.art_dir)
+        assert t_sub is not None
+        self.assertEqual(t_sub.artwork_hash, t_ref.artwork_hash)
+
+        # 5. Multi-disc folder falls back to parent album folder image, without escaping stop_dir
+        alb_md = self.music_dir / "MultiDisc"
+        cd1 = alb_md / "CD1"
+        cd1.mkdir(parents=True, exist_ok=True)
+        (alb_md / "scan.png").write_bytes(img_a)
+        f_md = create_flac_track(cd1 / "01.flac", title="MD", artist="A", album="MultiDisc")
+        t_md = extract_track_metadata(f_md, self.art_dir, stop_dir=self.music_dir)
+        assert t_md is not None
+        self.assertEqual(t_md.artwork_hash, t_any.artwork_hash)
+
+        # Must NOT escape stop_dir == cd1
+        t_md_stopped = extract_track_metadata(f_md, self.art_dir, stop_dir=cd1)
+        assert t_md_stopped is not None
+        self.assertIsNone(t_md_stopped.artwork_hash)
+
+        # 6. Incremental rescan recovery when a folder image is added later
+        rescan_root = self.root / "rescan_music"
+        alb_late = rescan_root / "LateArt"
+        alb_none = rescan_root / "StillNone"
+        alb_late.mkdir(parents=True, exist_ok=True)
+        alb_none.mkdir(parents=True, exist_ok=True)
+        f_late = create_flac_track(alb_late / "01.flac", title="Late", artist="A", album="LateArt")
+        create_flac_track(alb_none / "01.flac", title="None", artist="A", album="StillNone")
+
+        folder_entry = self.db.add_folder(rescan_root)
+        r1 = self.scanner.scan_folders([folder_entry])
+        self.assertEqual(r1.added, 2)
+        tracks_before = {t.title: t for t in self.db.get_tracks(sort_by="title")}
+        self.assertIsNone(tracks_before["Late"].artwork_hash)
+        self.assertIsNone(tracks_before["None"].artwork_hash)
+
+        # Add an arbitrary image to LateArt without modifying 01.flac
+        (alb_late / "front_scan.png").write_bytes(img_a)
+        r2 = self.scanner.scan_folders([folder_entry])
+        self.assertEqual(r2.added, 0)
+        self.assertEqual(r2.updated, 1)
+        self.assertEqual(r2.skipped, 1)
+        tracks_after = {t.title: t for t in self.db.get_tracks(sort_by="title")}
+        self.assertEqual(tracks_after["Late"].artwork_hash, t_any.artwork_hash)
+        self.assertIsNone(tracks_after["None"].artwork_hash)
+        self.assertTrue(f_late.exists())

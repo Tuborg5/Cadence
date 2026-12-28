@@ -170,6 +170,19 @@ def render_icon(name: str, color: str, size: int = 16, dpr: float = 2.0) -> QIco
         painter.drawEllipse(QRectF(s * 0.18, s * 0.18, s * 0.64, s * 0.64))
         painter.drawEllipse(QRectF(s * 0.42, s * 0.42, s * 0.16, s * 0.16))
 
+    elif name == "equalizer":
+        # 4 stepped vertical frequency-band columns with crisp bar tops
+        painter.setBrush(c)
+        painter.setPen(Qt.PenStyle.NoPen)
+        bars = (
+            (0.16, 0.42, 0.40),
+            (0.35, 0.22, 0.60),
+            (0.54, 0.54, 0.28),
+            (0.73, 0.30, 0.52),
+        )
+        for bx, by, bh in bars:
+            painter.drawRect(QRectF(s * bx, s * by, s * 0.11, s * bh))
+
     elif name == "settings":
         # Hardware slider / fader bank icon
         painter.drawLine(QPointF(s * 0.26, m), QPointF(s * 0.26, s - m))

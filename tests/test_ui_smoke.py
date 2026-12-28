@@ -15,6 +15,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6.QtWidgets import QApplication
 
+from cadence.audio.equalizer import EQ_PRESET_CUSTOM, EQ_PRESETS
 from cadence.audio.factory import NullAudioEngine
 from cadence.config import AppPaths
 from cadence.core.controller import PlaybackController
@@ -213,6 +214,11 @@ class UiSmokeTests(unittest.TestCase):
             self.app.processEvents()
             self.win.grab().save(str(out / "05_now_playing_charcoal.png"))
 
+            self.win.navigate_to("equalizer")
+            self.win.equalizer_view.preset_buttons["BassBoost"].click()
+            self.app.processEvents()
+            self.win.grab().save(str(out / "05b_equalizer_charcoal.png"))
+
             self.win.navigate_to("settings")
             self.app.processEvents()
             self.win.grab().save(str(out / "06_settings_charcoal.png"))
@@ -227,12 +233,16 @@ class UiSmokeTests(unittest.TestCase):
             self.app.processEvents()
             self.win.grab().save(str(out / "08_now_playing_aluminum.png"))
 
+            self.win.navigate_to("equalizer")
+            self.app.processEvents()
+            self.win.grab().save(str(out / "08b_equalizer_aluminum.png"))
+
             self.win.navigate_to("library")
             self.win.toggle_queue_panel()
             self.app.processEvents()
             self.win.grab().save(str(out / "09_library_aluminum.png"))
         else:
-            for view in ("albums", "artists", "now_playing", "settings", "library"):
+            for view in ("albums", "artists", "now_playing", "equalizer", "settings", "library"):
                 self.win.navigate_to(view)
                 self.app.processEvents()
             self.win.apply_theme("aluminum", persist=False)
@@ -353,6 +363,60 @@ class UiSmokeTests(unittest.TestCase):
         self.assertEqual(npv._queue_stack.currentIndex(), 1)
         self.assertEqual(npv._queue_summary.text(), "EMPTY")
         self.assertFalse(npv._btn_clear_queue.isEnabled())
+
+    def test_equalizer_view_presets_graph_and_persistence(self) -> None:
+        self.win.show()
+        self.win.navigate_to("equalizer")
+        self.app.processEvents()
+
+        ev = self.win.equalizer_view
+        expected_presets = ("Flat", "BassBoost", "Vocals", "V shape", "Vinyl")
+        self.assertEqual(set(ev.preset_buttons.keys()), set(expected_presets))
+        self.assertEqual(len(ev.faders), 10)
+        self.assertFalse(self.controller.eq_is_active)
+
+        for name in expected_presets:
+            ev.preset_buttons[name].click()
+            self.app.processEvents()
+            self.assertEqual(self.controller.eq_preset, name)
+            self.assertEqual(self.controller.eq_bands, list(EQ_PRESETS[name]))
+            self.assertEqual(ev.graph.preset_name, name)
+            self.assertEqual(ev.graph.bands, list(EQ_PRESETS[name]))
+            self.assertEqual(self.db.get_setting("eq_preset"), name)
+            if name == "Flat":
+                self.assertFalse(self.controller.eq_is_active)
+                self.assertTrue(all(abs(v) < 1e-6 for v in ev.graph.curve_db))
+            else:
+                self.assertTrue(self.controller.eq_is_active)
+                self.assertTrue(any(abs(v) > 0.5 for v in ev.graph.curve_db))
+
+        # Adjusting a single band fader moves preset to Custom and updates graph + DB
+        ev.faders[3].gain_committed.emit(3, 5.0)
+        self.app.processEvents()
+        self.assertEqual(self.controller.eq_preset, EQ_PRESET_CUSTOM)
+        self.assertEqual(self.controller.eq_bands[3], 5.0)
+        self.assertEqual(ev.graph.bands[3], 5.0)
+        self.assertEqual(self.db.get_setting("eq_preset"), EQ_PRESET_CUSTOM)
+
+        # Toggling bypass updates controller and graph state
+        ev._btn_power.setChecked(False)
+        self.app.processEvents()
+        self.assertFalse(self.controller.eq_enabled)
+        self.assertFalse(ev.graph.eq_enabled)
+        self.assertFalse(self.controller.eq_is_active)
+        self.assertEqual(self.db.get_setting("eq_enabled"), "0")
+
+        ev._btn_power.setChecked(True)
+        self.app.processEvents()
+        self.assertTrue(self.controller.eq_enabled)
+        self.assertTrue(ev.graph.eq_enabled)
+        self.assertTrue(self.controller.eq_is_active)
+
+        # Theme switch renders cleanly on Equalizer view
+        self.win.apply_theme("aluminum", persist=False)
+        self.app.processEvents()
+        self.win.apply_theme("charcoal", persist=False)
+        self.app.processEvents()
 
     def test_app_icon_assets_load(self) -> None:
         for name in ("cadence.svg", "cadence.png", "cadence_256.png", "cadence.ico", "cadence.icns"):

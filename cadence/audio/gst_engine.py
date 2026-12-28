@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 from cadence.audio.base import AudioBackendError, AudioEngine
+from cadence.audio.equalizer import normalize_eq_bands
 from cadence.core.models import AudioOutputStats, PlaybackState
 
 logger = logging.getLogger(__name__)
@@ -38,10 +40,16 @@ class GStreamerAudioEngine(AudioEngine):
 
         self._playbin.connect("about-to-finish", self._on_about_to_finish)
 
+        self._eq_element: Any = Gst.ElementFactory.make("equalizer-10bands", "cadence-eq")
+        if self._eq_element is not None:
+            self._playbin.set_property("audio-filter", self._eq_element)
+
         self._lock = threading.RLock()
         self._next_path: str | None = None
         self._gapless = True
         self._gapless_triggered = False
+        self._eq_enabled = False
+        self._eq_bands: list[float] = [0.0] * 10
         self._volume = 80
         self._muted = False
         self._stopped = True
@@ -140,6 +148,18 @@ class GStreamerAudioEngine(AudioEngine):
 
     def set_replaygain(self, mode: str) -> None:
         logger.debug("ReplayGain (%s) ignored on GStreamer fallback.", mode)
+
+    def set_equalizer(self, enabled: bool, bands_db: Sequence[float]) -> None:
+        norm = normalize_eq_bands(bands_db)
+        with self._lock:
+            self._eq_enabled = bool(enabled)
+            self._eq_bands = norm
+            eq_el = self._eq_element
+        if eq_el is None:
+            logger.debug("GStreamer equalizer-10bands unavailable; ignoring EQ change.")
+            return
+        for idx, gain in enumerate(norm):
+            eq_el.set_property(f"band{idx}", float(gain) if enabled else 0.0)
 
     def get_output_specs(self) -> AudioOutputStats:
         return AudioOutputStats(

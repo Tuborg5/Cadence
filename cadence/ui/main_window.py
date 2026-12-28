@@ -43,6 +43,7 @@ from cadence.ui.icons import render_icon
 from cadence.ui.theme import ThemePalette, build_qt_palette, build_stylesheet, get_theme, mono_font_family
 from cadence.ui.views.albums_view import AlbumsView
 from cadence.ui.views.artists_view import ArtistsView
+from cadence.ui.views.equalizer_view import EqualizerView
 from cadence.ui.views.library_view import LibraryView
 from cadence.ui.views.now_playing_view import NowPlayingView
 from cadence.ui.views.playlist_view import PlaylistView
@@ -183,6 +184,7 @@ class MainWindow(QMainWindow):
             ("albums", "Albums", "albums"),
             ("artists", "Artists", "artists"),
             ("now_playing", "Now Playing", "now_playing"),
+            ("equalizer", "Equalizer", "equalizer"),
             ("settings", "Settings", "settings"),
         ]
         for key, label, icon in nav_items:
@@ -268,6 +270,7 @@ class MainWindow(QMainWindow):
         self.now_playing_view = NowPlayingView(
             self._paths.art_cache_dir, self._controller.backend_name, self._palette
         )
+        self.equalizer_view = EqualizerView(self._controller, self._palette)
         self.playlist_view = PlaylistView(self._db, self._palette)
         self.settings_view = SettingsView(self._db, self._controller.backend_name)
 
@@ -276,6 +279,7 @@ class MainWindow(QMainWindow):
             "albums": self._stack.addWidget(self.albums_view),
             "artists": self._stack.addWidget(self.artists_view),
             "now_playing": self._stack.addWidget(self.now_playing_view),
+            "equalizer": self._stack.addWidget(self.equalizer_view),
             "playlist": self._stack.addWidget(self.playlist_view),
             "settings": self._stack.addWidget(self.settings_view),
         }
@@ -370,11 +374,15 @@ class MainWindow(QMainWindow):
         right_row.setSpacing(10)
         self._deck_spec = SpecBadge(self._palette)
         self._vol_fader = HardwareVolumeFader(self._palette)
+        self._btn_eq = TransportButton(
+            "equalizer", size=28, led=True, palette=self._palette, tooltip="Equalizer (E)"
+        )
         self._btn_queue = TransportButton(
             "queue", size=28, led=True, palette=self._palette, tooltip="Toggle Queue (Q)"
         )
         right_row.addWidget(self._deck_spec)
         right_row.addWidget(self._vol_fader)
+        right_row.addWidget(self._btn_eq)
         right_row.addWidget(self._btn_queue)
         dl.addLayout(right_row)
 
@@ -393,6 +401,7 @@ class MainWindow(QMainWindow):
         c.queue_changed.connect(self._on_queue_changed)
         c.volume_changed.connect(self._vol_fader.set_state)
         c.modes_changed.connect(self._on_modes_changed)
+        c.equalizer_changed.connect(self._on_equalizer_changed)
         c.playback_error.connect(self._on_playback_error)
 
         # Transport deck
@@ -404,6 +413,7 @@ class MainWindow(QMainWindow):
         self._seek_bar.seek_requested.connect(c.seek)
         self._vol_fader.volume_changed.connect(c.set_volume)
         self._vol_fader.mute_toggled.connect(c.toggle_mute)
+        self._btn_eq.clicked.connect(self.toggle_equalizer_view)
         self._btn_queue.clicked.connect(self.toggle_queue_panel)
 
         # Views
@@ -445,6 +455,9 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("Q"), self).activated.connect(
             lambda: None if self._search_input.hasFocus() else self.toggle_queue_panel()
         )
+        QShortcut(QKeySequence("E"), self).activated.connect(
+            lambda: None if self._search_input.hasFocus() else self.toggle_equalizer_view()
+        )
         QShortcut(QKeySequence("M"), self).activated.connect(
             lambda: None if self._search_input.hasFocus() else self._controller.toggle_mute()
         )
@@ -477,6 +490,7 @@ class MainWindow(QMainWindow):
             "albums": "ALBUMS",
             "artists": "ARTISTS",
             "now_playing": "NOW PLAYING",
+            "equalizer": "EQUALIZER",
             "playlist": "PLAYLIST",
             "settings": "SETTINGS",
         }
@@ -508,6 +522,7 @@ class MainWindow(QMainWindow):
             self._btn_play,
             self._btn_next,
             self._btn_repeat,
+            self._btn_eq,
             self._btn_queue,
         ):
             btn.set_palette(p)
@@ -516,6 +531,7 @@ class MainWindow(QMainWindow):
         self.albums_view.set_palette(p)
         self.artists_view.set_palette(p)
         self.now_playing_view.set_palette(p)
+        self.equalizer_view.set_palette(p)
         self.playlist_view.set_palette(p)
         self.queue_panel.set_palette(p)
         self._refresh_nav_icons()
@@ -528,6 +544,12 @@ class MainWindow(QMainWindow):
             btn.setIcon(render_icon(icon_name, color, 15))
         self._btn_new_pl.setIcon(render_icon("plus", p.text_secondary, 13))
         self._update_nav_badge.setIcon(render_icon("download", p.accent, 13))
+
+    def toggle_equalizer_view(self) -> None:
+        if self._stack.currentIndex() == self._view_indices["equalizer"]:
+            self.navigate_to("library")
+        else:
+            self.navigate_to("equalizer")
 
     def toggle_queue_panel(self) -> None:
         visible = not self.queue_panel.isVisible()
@@ -552,6 +574,11 @@ class MainWindow(QMainWindow):
             self._view_count.setText(f"{stats.album_count} ALBUMS")
         elif key == "artists" or (key is None and active_idx == self._view_indices["artists"]):
             self._view_count.setText(f"{stats.artist_count} ARTISTS")
+        elif key == "equalizer" or (key is None and active_idx == self._view_indices["equalizer"]):
+            if not self._controller.eq_enabled:
+                self._view_count.setText("10-BAND  •  BYPASSED")
+            else:
+                self._view_count.setText(f"10-BAND  •  {self._controller.eq_preset.upper()}")
         elif key in ("settings", "now_playing", "playlist"):
             self._view_count.setText("")
         else:
@@ -643,6 +670,7 @@ class MainWindow(QMainWindow):
             self._controller.queue.shuffle,
             self._controller.queue.repeat_mode,
         )
+        self._btn_eq.set_led_active(self._controller.eq_is_active)
         self._on_track_changed(self._controller.current_track)
         self._on_state_changed(self._controller.state)
 
@@ -706,6 +734,11 @@ class MainWindow(QMainWindow):
             self._btn_repeat.set_icon_name("repeat")
             self._btn_repeat.set_led_active(False)
         self._sync_now_playing_queue()
+
+    def _on_equalizer_changed(self, _enabled: bool, _preset: str, _bands: list[float]) -> None:
+        self._btn_eq.set_led_active(self._controller.eq_is_active)
+        if self._stack.currentIndex() == self._view_indices["equalizer"]:
+            self._update_top_count("equalizer")
 
     def _on_playback_error(self, message: str) -> None:
         logger.warning("Playback error: %s", message)

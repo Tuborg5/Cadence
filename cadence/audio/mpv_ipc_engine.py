@@ -15,10 +15,12 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 from cadence.audio.base import AudioBackendError, AudioEngine
+from cadence.audio.equalizer import build_mpv_eq_filter, normalize_eq_bands
 from cadence.config import sanitized_subprocess_env
 from cadence.core.models import AudioOutputStats, PlaybackState
 
@@ -53,6 +55,8 @@ class MpvIpcAudioEngine(AudioEngine):
         self._gapless = True
         self._exclusive = False
         self._replaygain = "off"
+        self._eq_enabled = False
+        self._eq_bands: list[float] = [0.0] * 10
         self._volume = 80
         self._muted = False
 
@@ -335,6 +339,14 @@ class MpvIpcAudioEngine(AudioEngine):
         with self._lock:
             self._replaygain = normalized
         self._send_command("set_property", "replaygain", mpv_mode)
+
+    def set_equalizer(self, enabled: bool, bands_db: Sequence[float]) -> None:
+        norm = normalize_eq_bands(bands_db)
+        af_spec = build_mpv_eq_filter(enabled, norm)
+        with self._lock:
+            self._eq_enabled = bool(enabled)
+            self._eq_bands = norm
+        self._send_command("set_property", "af", af_spec)
 
     def get_output_specs(self) -> AudioOutputStats:
         sr_raw = self._get_prop("audio-params/samplerate")

@@ -7,6 +7,15 @@ from collections.abc import Sequence
 from PyQt6.QtCore import QObject, pyqtSignal
 
 from cadence.audio.base import AudioEngine
+from cadence.audio.equalizer import (
+    EQ_PRESET_CUSTOM,
+    EQ_PRESETS,
+    detect_eq_preset,
+    is_eq_flat,
+    normalize_eq_bands,
+    parse_eq_bands,
+    serialize_eq_bands,
+)
 from cadence.core.models import AudioOutputStats, PlaybackState, RepeatMode, Track
 from cadence.core.queue_manager import QueueManager
 from cadence.library.database import LibraryDatabase
@@ -21,6 +30,7 @@ class PlaybackController(QObject):
     queue_changed = pyqtSignal()
     volume_changed = pyqtSignal(int, bool)  # (volume_0_100, muted)
     modes_changed = pyqtSignal(bool, object)  # (shuffle, RepeatMode)
+    equalizer_changed = pyqtSignal(bool, str, list)  # (enabled, preset_name, bands_db)
     playback_error = pyqtSignal(str)
 
     # Internal signals marshaling callbacks from the audio engine's worker thread.
@@ -49,6 +59,9 @@ class PlaybackController(QObject):
         self._gapless = db.get_setting("gapless", "1") == "1"
         self._exclusive = db.get_setting("exclusive_mode", "0") == "1"
         self._replaygain = db.get_setting("replaygain", "off")
+        self._eq_enabled = db.get_setting("eq_enabled", "1") == "1"
+        self._eq_bands = parse_eq_bands(db.get_setting("eq_bands", ""))
+        self._eq_preset = detect_eq_preset(self._eq_bands)
 
         # Marshal audio-thread callbacks onto the Qt main thread via queued signals.
         self._sig_engine_position.connect(self._on_position)
@@ -69,6 +82,7 @@ class PlaybackController(QObject):
         self._engine.set_gapless(self._gapless)
         self._engine.set_exclusive_mode(self._exclusive)
         self._engine.set_replaygain(self._replaygain)
+        self._engine.set_equalizer(self._eq_enabled, self._eq_bands)
 
         self._restore_queue()
 
@@ -87,6 +101,22 @@ class PlaybackController(QObject):
     @property
     def muted(self) -> bool:
         return self._muted
+
+    @property
+    def eq_enabled(self) -> bool:
+        return self._eq_enabled
+
+    @property
+    def eq_preset(self) -> str:
+        return self._eq_preset
+
+    @property
+    def eq_bands(self) -> list[float]:
+        return list(self._eq_bands)
+
+    @property
+    def eq_is_active(self) -> bool:
+        return self._eq_enabled and not is_eq_flat(self._eq_bands)
 
     @property
     def current_track(self) -> Track | None:
@@ -265,6 +295,48 @@ class PlaybackController(QObject):
         self._replaygain = mode
         self._engine.set_replaygain(mode)
         self._db.set_setting("replaygain", mode)
+
+    # ── Equalizer ────────────────────────────────────────────────────────────
+
+    def set_eq_enabled(self, enabled: bool) -> None:
+        self._eq_enabled = bool(enabled)
+        self._engine.set_equalizer(self._eq_enabled, self._eq_bands)
+        self._db.set_setting("eq_enabled", "1" if self._eq_enabled else "0")
+        self.equalizer_changed.emit(self._eq_enabled, self._eq_preset, list(self._eq_bands))
+
+    def set_eq_band(self, index: int, gain_db: float, persist: bool = True) -> None:
+        if not (0 <= index < len(self._eq_bands)):
+            return
+        updated = list(self._eq_bands)
+        updated[index] = gain_db
+        self.set_eq_bands(updated, persist=persist)
+
+    def set_eq_bands(
+        self,
+        bands_db: Sequence[float],
+        preset_name: str | None = None,
+        persist: bool = True,
+    ) -> None:
+        norm = normalize_eq_bands(bands_db)
+        resolved_preset = preset_name if preset_name in EQ_PRESETS else detect_eq_preset(norm)
+        if preset_name == EQ_PRESET_CUSTOM:
+            resolved_preset = EQ_PRESET_CUSTOM
+        self._eq_bands = norm
+        self._eq_preset = resolved_preset
+        self._engine.set_equalizer(self._eq_enabled, self._eq_bands)
+        if persist:
+            self._db.set_setting("eq_bands", serialize_eq_bands(self._eq_bands))
+            self._db.set_setting("eq_preset", self._eq_preset)
+        self.equalizer_changed.emit(self._eq_enabled, self._eq_preset, list(self._eq_bands))
+
+    def apply_eq_preset(self, preset_name: str) -> None:
+        values = EQ_PRESETS.get(preset_name)
+        if values is None:
+            return
+        self.set_eq_bands(values, preset_name=preset_name, persist=True)
+
+    def reset_eq(self) -> None:
+        self.apply_eq_preset("Flat")
 
     def shutdown(self) -> None:
         self._persist_queue()

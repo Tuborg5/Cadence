@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 from cadence.core.models import AudioOutputStats, PlaybackState
 
@@ -74,6 +74,10 @@ class AudioEngine(ABC):
     @abstractmethod
     def set_replaygain(self, mode: str) -> None:
         """Set ReplayGain mode: ``"off"``, ``"track"``, or ``"album"``."""
+
+    @abstractmethod
+    def set_equalizer(self, enabled: bool, bands_db: Sequence[float]) -> None:
+        """Configure the 10-band graphic equalizer (gains in dB)."""
 
     @abstractmethod
     def get_output_specs(self) -> AudioOutputStats:

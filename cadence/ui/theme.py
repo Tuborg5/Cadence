@@ -429,6 +429,53 @@ QPushButton#DangerButton:hover {{
     background-color: {p.bg_hover};
 }}
 
+QPushButton#EqPresetButton {{
+    background-color: {p.bg_recessed};
+    border: 1px solid {p.border_strong};
+    border-radius: 2px;
+    padding: 5px 12px;
+    color: {p.text_secondary};
+    font-family: "{mono}", monospace;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.4px;
+}}
+
+QPushButton#EqPresetButton:hover {{
+    background-color: {p.bg_hover};
+    border-color: {p.text_muted};
+    color: {p.text_primary};
+}}
+
+QPushButton#EqPresetButton:checked {{
+    background-color: {p.accent_tint};
+    border: 1px solid {p.accent};
+    color: {p.accent};
+}}
+
+QPushButton#EqPowerButton {{
+    background-color: {p.bg_recessed};
+    border: 1px solid {p.border_strong};
+    border-radius: 2px;
+    padding: 5px 12px;
+    color: {p.text_muted};
+    font-family: "{mono}", monospace;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.8px;
+}}
+
+QPushButton#EqPowerButton:hover {{
+    background-color: {p.bg_hover};
+    color: {p.text_primary};
+}}
+
+QPushButton#EqPowerButton:checked {{
+    background-color: {p.accent};
+    border: 1px solid {p.accent};
+    color: {p.accent_text};
+}}
+
 /* ── Inputs ── */
 QLineEdit {{
     background-color: {p.bg_recessed};

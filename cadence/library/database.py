@@ -198,6 +198,31 @@ class LibraryDatabase:
                 str(r["file_path"]): (float(r["mtime"]), int(r["file_size"])) for r in rows
             }
 
+    def get_missing_artwork_paths(self, folder_id: int | None = None) -> set[str]:
+        """Return ``file_path`` values for tracks currently missing ``artwork_hash``."""
+        with self._lock:
+            if folder_id is not None:
+                rows = self._conn.execute(
+                    "SELECT file_path FROM tracks WHERE folder_id = ? AND (artwork_hash IS NULL OR artwork_hash = '')",
+                    (folder_id,),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT file_path FROM tracks WHERE artwork_hash IS NULL OR artwork_hash = ''"
+                ).fetchall()
+            return {str(r["file_path"]) for r in rows}
+
+    def update_tracks_artwork_batch(self, updates: Sequence[tuple[str, str]]) -> None:
+        """Persist discovered artwork hashes for existing tracks: ``(artwork_hash, file_path)``."""
+        if not updates:
+            return
+        with self._lock:
+            self._conn.executemany(
+                "UPDATE tracks SET artwork_hash = ? WHERE file_path = ?",
+                updates,
+            )
+            self._conn.commit()
+
     def upsert_tracks_batch(self, tracks: Sequence[Track]) -> None:
         if not tracks:
             return

@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import logging
 
+from collections.abc import Sequence
+
 from cadence.audio.base import AudioBackendError, AudioEngine
+from cadence.audio.equalizer import normalize_eq_bands
 from cadence.core.models import AudioOutputStats, PlaybackState
 
 logger = logging.getLogger(__name__)
@@ -16,6 +19,8 @@ class NullAudioEngine(AudioEngine):
     def __init__(self, reason: str | None = None) -> None:
         super().__init__()
         self._gapless = True
+        self._eq_enabled = False
+        self._eq_bands: list[float] = [0.0] * 10
         self._reason = reason
 
     @property
@@ -64,6 +69,10 @@ class NullAudioEngine(AudioEngine):
 
     def set_replaygain(self, mode: str) -> None:
         pass
+
+    def set_equalizer(self, enabled: bool, bands_db: Sequence[float]) -> None:
+        self._eq_enabled = bool(enabled)
+        self._eq_bands = normalize_eq_bands(bands_db)
 
     def get_output_specs(self) -> AudioOutputStats:
         return AudioOutputStats(backend_name=self.backend_name, gapless_enabled=self._gapless)

@@ -14,10 +14,12 @@ import logging
 import sys
 import threading
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 from cadence.audio.base import AudioBackendError, AudioEngine
+from cadence.audio.equalizer import build_mpv_eq_filter, normalize_eq_bands
 from cadence.core.models import AudioOutputStats, PlaybackState
 
 logger = logging.getLogger(__name__)
@@ -219,6 +221,8 @@ class MpvAudioEngine(AudioEngine):
         self._gapless = True
         self._exclusive = False
         self._replaygain = "off"
+        self._eq_enabled = False
+        self._eq_bands: list[float] = [0.0] * 10
         self._volume = 80
         self._muted = False
 
@@ -463,6 +467,16 @@ class MpvAudioEngine(AudioEngine):
         with self._lock:
             self._replaygain = normalized
         self._set_prop("replaygain", mpv_mode)
+
+    def set_equalizer(self, enabled: bool, bands_db: Sequence[float]) -> None:
+        norm = normalize_eq_bands(bands_db)
+        af_spec = build_mpv_eq_filter(enabled, norm)
+        with self._lock:
+            self._eq_enabled = bool(enabled)
+            self._eq_bands = norm
+        rc = self._set_prop("af", af_spec)
+        if rc < 0:
+            logger.warning("mpv equalizer filter update failed: %s", self._err_str(rc))
 
     def get_output_specs(self) -> AudioOutputStats:
         sr_raw = self._get_prop_str("audio-params/samplerate")

@@ -41,6 +41,10 @@ COVER_EXTENSIONS: tuple[str, ...] = (
     ".jpeg",
     ".png",
     ".webp",
+    ".bmp",
+    ".gif",
+    ".tif",
+    ".tiff",
 )
 
 DEFAULT_SETTINGS: dict[str, str] = {
@@ -50,6 +54,9 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "gapless": "1",
     "exclusive_mode": "0",
     "replaygain": "off",
+    "eq_enabled": "1",
+    "eq_preset": "Flat",
+    "eq_bands": "[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]",
     "check_updates_on_startup": "1",
     "github_repo": DEFAULT_GITHUB_REPO,
 }

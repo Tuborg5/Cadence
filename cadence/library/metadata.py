@@ -27,6 +27,19 @@ logger = logging.getLogger(__name__)
 
 _INT_PREFIX_RE = re.compile(r"^\s*(\d+)")
 _YEAR_RE = re.compile(r"(\d{4})")
+_DISC_SUBDIR_RE = re.compile(r"^(?:cd|disc|disk|d)\s*\d+\b", re.IGNORECASE)
+_ARTWORK_SUBDIRS: frozenset[str] = frozenset({"artwork", "cover", "covers", "scans", "art"})
+_SECONDARY_ART_KEYWORDS: tuple[str, ...] = (
+    "back",
+    "rear",
+    "inlay",
+    "tray",
+    "matrix",
+    "booklet",
+    "disc",
+    "cd",
+    "inside",
+)
 
 FULL_ART_MAX_PX = 800
 THUMB_ART_MAX_PX = 256
@@ -130,9 +143,15 @@ def _extract_embedded_art(audio: Any) -> bytes | None:
     try:
         if isinstance(audio, FLAC):
             if audio.pictures:
-                front = [p for p in audio.pictures if getattr(p, "type", 0) == 3]
-                chosen = front[0] if front else audio.pictures[0]
-                return bytes(chosen.data) if chosen.data else None
+                non_empty = [p for p in audio.pictures if getattr(p, "data", None)]
+                if non_empty:
+                    front = [p for p in non_empty if getattr(p, "type", 0) == 3]
+                    chosen = front[0] if front else non_empty[0]
+                    return bytes(chosen.data)
+            encoded_pics = audio.get("metadata_block_picture") if audio.tags else None
+            if encoded_pics:
+                pic = Picture(base64.b64decode(encoded_pics[0]))
+                return bytes(pic.data) if pic.data else None
             return None
 
         if isinstance(audio, MP4):
@@ -160,44 +179,100 @@ def _extract_embedded_art(audio: Any) -> bytes | None:
     return None
 
 
-def _find_folder_artwork(
-    directory: Path,
-    art_cache_dir: Path,
-    folder_art_cache: dict[Path, str | None],
-) -> str | None:
-    """Look up cover image in track's folder (e.g., cover.jpg, folder.jpg)."""
-    if directory in folder_art_cache:
-        return folder_art_cache[directory]
+def _candidate_rank(path: Path) -> tuple[int, int, int, str]:
+    """Rank an image file inside an album folder so canonical covers win first."""
+    name_lower = path.name.lower()
+    stem = path.stem.lower()
+    ext = path.suffix.lower()
 
-    found_hash: str | None = None
+    if stem in COVER_BASENAMES:
+        base_idx = COVER_BASENAMES.index(stem)
+        ext_idx = COVER_EXTENSIONS.index(ext) if ext in COVER_EXTENSIONS else len(COVER_EXTENSIONS)
+        return (0, base_idx, ext_idx, name_lower)
+
+    for kw_idx, kw in enumerate(COVER_BASENAMES):
+        if kw in stem:
+            return (1, kw_idx, 0, name_lower)
+
+    if any(sec in stem for sec in _SECONDARY_ART_KEYWORDS):
+        return (3, 0, 0, name_lower)
+
+    return (2, 0, 0, name_lower)
+
+
+def _pick_image_in_dir(directory: Path, art_cache_dir: Path) -> str | None:
+    """Return the cached hash of the best valid image file in *directory*, if any."""
     try:
         entries = list(directory.iterdir())
     except OSError:
-        folder_art_cache[directory] = None
         return None
 
-    candidates: dict[str, Path] = {}
-    for entry in entries:
-        if entry.is_file() and entry.suffix.lower() in COVER_EXTENSIONS:
-            candidates[entry.name.lower()] = entry
+    image_files = [
+        entry
+        for entry in entries
+        if not entry.name.startswith(".")
+        and entry.is_file()
+        and entry.suffix.lower() in COVER_EXTENSIONS
+    ]
+    if not image_files:
+        return None
 
-    for base in COVER_BASENAMES:
-        for ext in COVER_EXTENSIONS:
-            target = candidates.get(f"{base}{ext}")
-            if target is not None:
-                try:
-                    raw = target.read_bytes()
-                    art_hash = _cache_artwork_bytes(raw, art_cache_dir)
-                    if art_hash:
-                        found_hash = art_hash
-                        break
-                except OSError as exc:
-                    logger.warning("Could not read folder artwork %s: %s", target, exc)
-        if found_hash:
-            break
+    image_files.sort(key=_candidate_rank)
+    for target in image_files:
+        try:
+            raw = target.read_bytes()
+            art_hash = _cache_artwork_bytes(raw, art_cache_dir)
+            if art_hash:
+                return art_hash
+        except OSError as exc:
+            logger.warning("Could not read folder artwork %s: %s", target, exc)
+    return None
+
+
+def find_folder_artwork(
+    directory: Path,
+    art_cache_dir: Path,
+    folder_art_cache: dict[Path, str | None],
+    stop_dir: Path | None = None,
+) -> str | None:
+    """Look up cover image in an album folder, artwork subfolders, or disc parent."""
+    if directory in folder_art_cache:
+        return folder_art_cache[directory]
+
+    found_hash = _pick_image_in_dir(directory, art_cache_dir)
+
+    if found_hash is None:
+        try:
+            subdirs = sorted(
+                (
+                    entry
+                    for entry in directory.iterdir()
+                    if entry.is_dir() and entry.name.lower() in _ARTWORK_SUBDIRS
+                ),
+                key=lambda p: p.name.lower(),
+            )
+        except OSError:
+            subdirs = []
+        for sub in subdirs:
+            found_hash = _pick_image_in_dir(sub, art_cache_dir)
+            if found_hash is not None:
+                break
+
+    if found_hash is None and _DISC_SUBDIR_RE.match(directory.name):
+        allow_parent = stop_dir is None
+        if not allow_parent and stop_dir is not None:
+            try:
+                allow_parent = directory.resolve() != stop_dir.resolve()
+            except OSError:
+                allow_parent = False
+        if allow_parent and directory.parent != directory:
+            found_hash = _pick_image_in_dir(directory.parent, art_cache_dir)
 
     folder_art_cache[directory] = found_hash
     return found_hash
+
+
+_find_folder_artwork = find_folder_artwork
 
 
 def _detect_codec(file_path: Path, audio: Any) -> str:
@@ -270,6 +345,7 @@ def extract_track_metadata(
     art_cache_dir: Path,
     folder_art_cache: dict[Path, str | None] | None = None,
     folder_id: int | None = None,
+    stop_dir: Path | None = None,
 ) -> Track | None:
     """Extract metadata and artwork for a single audio file.
 
@@ -329,7 +405,12 @@ def extract_track_metadata(
     art_bytes = _extract_embedded_art(audio)
     artwork_hash = _cache_artwork_bytes(art_bytes, art_cache_dir) if art_bytes else None
     if artwork_hash is None:
-        artwork_hash = _find_folder_artwork(file_path.parent, art_cache_dir, cache)
+        artwork_hash = find_folder_artwork(
+            file_path.parent,
+            art_cache_dir,
+            cache,
+            stop_dir=stop_dir,
+        )
 
     return Track(
         id=None,

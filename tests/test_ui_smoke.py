@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import ast
+import contextlib
+import importlib.util
+import io
 import os
 import tempfile
 import time
@@ -14,6 +18,9 @@ import requests
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6.QtWidgets import QApplication
+
+from cadence import APP_NAME, __version__
+from cadence.__main__ import main as cli_main
 
 from cadence.audio.equalizer import EQ_PRESET_CUSTOM, EQ_PRESETS
 from cadence.audio.factory import NullAudioEngine
@@ -423,3 +430,27 @@ class UiSmokeTests(unittest.TestCase):
             self.assertTrue(app_asset_path(name).exists(), f"Missing icon asset: {name}")
         icon = load_app_icon()
         self.assertFalse(icon.isNull())
+
+
+class PackagingIntegrityTests(unittest.TestCase):
+    def test_all_internal_cadence_imports_resolve(self) -> None:
+        cadence_root = Path(__file__).resolve().parent.parent / "cadence"
+        missing: list[str] = []
+        for path in sorted(cadence_root.rglob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        if alias.name.startswith("cadence") and importlib.util.find_spec(alias.name) is None:
+                            missing.append(f"{path}: import {alias.name}")
+                elif isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("cadence"):
+                    if importlib.util.find_spec(node.module) is None:
+                        missing.append(f"{path}: from {node.module} import ...")
+        self.assertEqual(missing, [], f"Unresolved internal cadence imports: {missing}")
+
+    def test_cli_version_flag_exits_cleanly(self) -> None:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = cli_main(["--version"])
+        self.assertEqual(code, 0)
+        self.assertEqual(buf.getvalue().strip(), f"{APP_NAME} {__version__}")

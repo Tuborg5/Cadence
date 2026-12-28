@@ -65,8 +65,49 @@ jobs:
           pyproject_path.write_text(pyproject_text, encoding="utf-8")
           print(f"Synced app version to {version}")
 
+      - name: Verify package imports
+        shell: python
+        run: |
+          import ast, importlib.util, pathlib, sys
+          missing = []
+          for path in sorted(pathlib.Path("cadence").rglob("*.py")):
+              tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+              for node in ast.walk(tree):
+                  if isinstance(node, ast.Import):
+                      for alias in node.names:
+                          if alias.name.startswith("cadence") and importlib.util.find_spec(alias.name) is None:
+                              missing.append(f"{path}: import {alias.name}")
+                  elif isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("cadence"):
+                      if importlib.util.find_spec(node.module) is None:
+                          missing.append(f"{path}: from {node.module} import ...")
+          if missing:
+              print("Missing internal cadence modules:", file=sys.stderr)
+              for item in missing:
+                  print(f"  - {item}", file=sys.stderr)
+              sys.exit(1)
+          print("All internal cadence imports resolved successfully.")
+
       - name: Build with PyInstaller
         run: pyinstaller --noconfirm packaging/cadence.spec
+
+      - name: Verify PyInstaller bundle
+        shell: python
+        run: |
+          import pathlib, re, sys
+          warn_path = pathlib.Path("build/cadence/warn-cadence.txt")
+          assert warn_path.exists(), f"Missing PyInstaller warning file: {warn_path}"
+          pattern = re.compile(r"missing module named ['\"]?cadence(?:\.|['\"]|\b)")
+          bad_lines = [
+              line.strip()
+              for line in warn_path.read_text(encoding="utf-8", errors="replace").splitlines()
+              if pattern.search(line)
+          ]
+          if bad_lines:
+              print("PyInstaller reported missing internal cadence modules:", file=sys.stderr)
+              for line in bad_lines:
+                  print(f"  - {line}", file=sys.stderr)
+              sys.exit(1)
+          print(f"Verified {warn_path}: no missing internal cadence modules.")
 
       - name: Package Linux (.tar.gz)
         if: runner.os == 'Linux'
@@ -79,8 +120,19 @@ jobs:
         run: |
           echo 'deb [trusted=yes] https://repo.goreleaser.com/apt/ /' | sudo tee /etc/apt/sources.list.d/goreleaser.list
           sudo apt-get update
-          sudo apt-get install -y nfpm
+          sudo apt-get install -y nfpm libegl1 libgl1 libopengl0 libxkbcommon0
           nfpm --version
+
+      - name: Smoke test Linux binary
+        if: runner.os == 'Linux'
+        env:
+          RAW_VERSION: ${{ github.ref_name }}
+        run: |
+          EXPECTED_VERSION="${RAW_VERSION#v}"
+          EXPECTED_VERSION="${EXPECTED_VERSION#V}"
+          OUTPUT="$(./dist/cadence --version)"
+          echo "Binary version output: ${OUTPUT}"
+          test "${OUTPUT}" = "CADENCE ${EXPECTED_VERSION}"
 
       - name: Package Linux (.deb & .rpm)
         if: runner.os == 'Linux'

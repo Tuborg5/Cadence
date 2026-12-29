@@ -173,7 +173,7 @@ class UiSmokeTests(unittest.TestCase):
                 name="CADENCE v0.2.0",
                 body="- Improved gapless buffer\n- Added DSD indicator",
                 summary="Improved gapless buffer & DSD indicator",
-                html_url="https://github.com/Tuborg5/MusicPlayer/releases/tag/v0.2.0",
+                html_url="https://github.com/Tuborg5/Cadence/releases/tag/v0.2.0",
                 published_at="2026-12-27T10:00:00Z",
                 assets=[ReleaseAsset("cadence-linux-x86_64.AppImage", "https://example.com/a", 25_000_000)],
             ),

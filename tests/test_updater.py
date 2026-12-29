@@ -189,7 +189,7 @@ class UpdaterTests(unittest.TestCase):
         if sys.platform == "win32":
             self.skipTest("POSIX-only update script test")
 
-        updater = GitHubUpdater("0.1.2", "Tuborg5/MusicPlayer")
+        updater = GitHubUpdater("0.1.2", "Tuborg5/Cadence")
         with tempfile.TemporaryDirectory() as td:
             td_path = Path(td)
             rpm_file = td_path / "cadence-linux-x86_64.rpm"
@@ -233,7 +233,7 @@ class UpdaterTests(unittest.TestCase):
     def test_silent_and_manual_offline_error_handling(self) -> None:
         session = MagicMock()
         session.get.side_effect = requests.ConnectionError("Network unreachable")
-        updater = GitHubUpdater("0.1.0", "Tuborg5/MusicPlayer", session=session)
+        updater = GitHubUpdater("0.1.0", "Tuborg5/Cadence", session=session)
 
         silent_res = updater.check_for_updates(silent=True)
         self.assertEqual(silent_res.status, "silent_error")
@@ -247,7 +247,7 @@ class UpdaterTests(unittest.TestCase):
         session = MagicMock()
         ssl_error = ImportError("Can't connect to HTTPS URL because the SSL module is not available.")
         session.get.side_effect = ssl_error
-        updater = GitHubUpdater("0.1.7", "Tuborg5/MusicPlayer", session=session)
+        updater = GitHubUpdater("0.1.7", "Tuborg5/Cadence", session=session)
 
         silent_res = updater.check_for_updates(silent=True)
         self.assertEqual(silent_res.status, "silent_error")
@@ -344,7 +344,7 @@ class UpdaterTests(unittest.TestCase):
                 "tag_name": "v0.2.0",
                 "name": "CADENCE v0.2.0",
                 "body": "## Highlights\n- Improved gapless buffer\n- New VU readout",
-                "html_url": "https://github.com/Tuborg5/MusicPlayer/releases/tag/v0.2.0",
+                "html_url": "https://github.com/Tuborg5/Cadence/releases/tag/v0.2.0",
                 "published_at": "2026-12-27T10:00:00Z",
                 "assets": [
                     {
@@ -356,7 +356,7 @@ class UpdaterTests(unittest.TestCase):
                 ],
             },
         )
-        updater = GitHubUpdater("0.1.0", "Tuborg5/MusicPlayer", session=session)
+        updater = GitHubUpdater("0.1.0", "Tuborg5/Cadence", session=session)
         res = updater.check_for_updates(silent=False)
         self.assertEqual(res.status, "update_available")
         self.assertTrue(res.update_available)

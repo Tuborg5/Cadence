@@ -9,7 +9,7 @@ description: |
   CADENCE (DAP-01) — Hi-Res Retro-DAP Desktop Music Player
   Native libmpv playback for FLAC (24-bit/96kHz+), WAV, ALAC, MP3, and OGG
   with SQLite library indexing, custom playlists, and GitHub auto-updating.
-homepage: https://github.com/Tuborg5/MusicPlayer
+homepage: https://github.com/Tuborg5/Cadence
 license: MIT
 
 contents:

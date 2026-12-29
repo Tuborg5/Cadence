@@ -12,7 +12,7 @@ from platformdirs import user_cache_dir, user_data_dir
 
 from cadence import APP_SLUG
 
-DEFAULT_GITHUB_REPO = "Tuborg5/MusicPlayer"
+DEFAULT_GITHUB_REPO = "Tuborg5/Cadence"
 GITHUB_REPO_ENV_VAR = "CADENCE_GITHUB_REPO"
 
 SUPPORTED_EXTENSIONS: frozenset[str] = frozenset(

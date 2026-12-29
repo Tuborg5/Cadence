@@ -168,7 +168,7 @@ class SettingsView(QWidget):
         repo_lbl = QLabel("Repository:")
         repo_lbl.setObjectName("SecondaryText")
         repo_lbl.setFixedWidth(84)
-        self._repo_input = QLineEdit(db.get_setting("github_repo", "Tuborg5/MusicPlayer"))
+        self._repo_input = QLineEdit(db.get_setting("github_repo", "Tuborg5/Cadence"))
         self._repo_input.setPlaceholderText("owner/repository")
         self._repo_input.editingFinished.connect(
             lambda: self.github_repo_changed.emit(self._repo_input.text().strip())

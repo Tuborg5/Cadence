@@ -92,7 +92,7 @@ https://api.github.com/repos/<OWNER>/<REPO>/releases/latest
 
 Default repository placeholder is configured in [cadence/config.py](cadence/config.py):
 ```python
-DEFAULT_GITHUB_REPO = "Tuborg5/MusicPlayer"
+DEFAULT_GITHUB_REPO = "Tuborg5/Cadence"
 ```
 
 You can override it at any time via:

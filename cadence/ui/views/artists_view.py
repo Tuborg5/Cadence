@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import QPoint, Qt, pyqtSignal
 from PyQt6.QtGui import QResizeEvent, QShowEvent
 from PyQt6.QtWidgets import (
     QFrame,
@@ -24,13 +24,16 @@ from PyQt6.QtWidgets import (
 from cadence.core.models import Album, Artist, Track, format_duration
 from cadence.library.database import LibraryDatabase
 from cadence.ui.theme import CHARCOAL, ThemePalette
-from cadence.ui.views.albums_view import AlbumCard, AlbumDetailPane
+from cadence.ui.views.albums_view import AlbumCard, AlbumDetailPane, _show_album_context_menu
 
 
 class ArtistsView(QWidget):
     """Master-detail artist directory showing each artist's albums with drill-down."""
 
     play_requested = pyqtSignal(list, int, bool)  # (tracks, start_idx, shuffle)
+    enqueue_next_requested = pyqtSignal(object)  # Track
+    enqueue_end_requested = pyqtSignal(object)  # Track
+    add_to_playlist_requested = pyqtSignal(int, list)  # (playlist_id, track_ids)
 
     def __init__(
         self,
@@ -126,6 +129,9 @@ class ArtistsView(QWidget):
         )
         self._detail_pane.back_requested.connect(self._show_artist_albums)
         self._detail_pane.play_requested.connect(self.play_requested.emit)
+        self._detail_pane.enqueue_next_requested.connect(self.enqueue_next_requested.emit)
+        self._detail_pane.enqueue_end_requested.connect(self.enqueue_end_requested.emit)
+        self._detail_pane.add_to_playlist_requested.connect(self.add_to_playlist_requested.emit)
         self._right_stack.addWidget(self._detail_pane)
 
         self._splitter.addWidget(self._right_stack)
@@ -265,7 +271,19 @@ class ArtistsView(QWidget):
         for idx, album in enumerate(self._albums):
             card = AlbumCard(album, self._art_cache_dir, self._palette)
             card.clicked.connect(self.open_album)
+            card.context_menu_requested.connect(self._on_card_context_menu)
             self._grid.addWidget(card, idx // cols, idx % cols)
+
+    def _on_card_context_menu(self, album: Album, global_pos: QPoint) -> None:
+        _show_album_context_menu(
+            self,
+            self._db,
+            album,
+            global_pos,
+            self.play_requested,
+            self.enqueue_end_requested,
+            self.add_to_playlist_requested,
+        )
 
     def showEvent(self, event: QShowEvent | None) -> None:
         super().showEvent(event)

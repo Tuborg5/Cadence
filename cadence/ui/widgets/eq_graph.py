@@ -9,6 +9,7 @@ from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal
 from PyQt6.QtGui import (
     QColor,
     QFont,
+    QLinearGradient,
     QMouseEvent,
     QPainter,
     QPainterPath,
@@ -69,6 +70,9 @@ class EqGraphWidget(QWidget):
         self._hover_freq_hz: float | None = None
         self._hover_db: float | None = None
         self._curve_db: list[float] = evaluate_eq_response_db(self._bands, _SAMPLE_FREQS)
+        self._mono_font = QFont(mono_font_family(), 9)
+        self._mono_hdr_font = QFont(mono_font_family(), 9)
+        self._mono_hdr_font.setWeight(QFont.Weight.DemiBold)
 
         self.setMinimumHeight(180)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
@@ -237,14 +241,21 @@ class EqGraphWidget(QWidget):
         h = float(self.height())
         rect = self._plot_rect()
         active = self._enabled and not is_eq_flat(self._bands)
-        mono = QFont(mono_font_family(), 9)
-        mono_hdr = QFont(mono_font_family(), 9)
-        mono_hdr.setWeight(QFont.Weight.DemiBold)
+        mono = self._mono_font
+        mono_hdr = self._mono_hdr_font
 
         # Recessed oscilloscope chassis
-        painter.fillRect(QRectF(0, 0, w, h), QColor(p.bg_recessed))
-        painter.setPen(QPen(QColor(p.border_strong), 1))
-        painter.drawRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0))
+        if p.is_modern:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            bg_c = QColor(p.bg_recessed)
+            bg_c.setAlpha(135)
+            painter.setBrush(bg_c)
+            painter.setPen(QPen(QColor(255, 255, 255, 26), 1.0))
+            painter.drawRoundedRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0), float(p.radius_md), float(p.radius_md))
+        else:
+            painter.fillRect(QRectF(0, 0, w, h), QColor(p.bg_recessed))
+            painter.setPen(QPen(QColor(p.border_strong), 1))
+            painter.drawRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0))
 
         # Top telemetry strip
         painter.setFont(mono_hdr)
@@ -333,27 +344,42 @@ class EqGraphWidget(QWidget):
         fill_path.closeSubpath()
 
         curve_base = QColor(p.accent if self._enabled else p.text_muted)
-        fill_color = QColor(curve_base)
-        fill_color.setAlpha(48 if active else 22)
-        painter.fillPath(fill_path, fill_color)
+        if p.is_modern:
+            grad = QLinearGradient(0.0, rect.top(), 0.0, rect.bottom())
+            top_c = QColor(curve_base)
+            top_c.setAlpha(82 if active else 30)
+            bot_c = QColor(curve_base)
+            bot_c.setAlpha(6)
+            grad.setColorAt(0.0, top_c)
+            grad.setColorAt(1.0, bot_c)
+            painter.fillPath(fill_path, grad)
+        else:
+            fill_color = QColor(curve_base)
+            fill_color.setAlpha(48 if active else 22)
+            painter.fillPath(fill_path, fill_color)
 
         stroke_style = Qt.PenStyle.SolidLine if self._enabled else Qt.PenStyle.DashLine
         painter.setPen(QPen(curve_base, 2.0, stroke_style, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
         painter.drawPath(line_path)
 
-        # 10 square hardware node markers
+        # 10 hardware node markers
         for idx, (freq, gain) in enumerate(zip(EQ_BAND_FREQUENCIES, self._bands)):
             nx = self._freq_to_x(float(freq), rect)
             ny = self._db_to_y(gain, rect)
             is_focus = idx == self._hover_band or idx == self._drag_band
-            half = 4.5 if is_focus else 3.2
+            half = 4.8 if is_focus else 3.4
             node_rect = QRectF(nx - half, ny - half, half * 2.0, half * 2.0)
-            painter.fillRect(node_rect, QColor(p.accent if (is_focus and self._enabled) else p.bg_elevated))
             border_c = QColor(
                 p.text_primary if is_focus else (p.accent if self._enabled else p.text_muted)
             )
-            painter.setPen(QPen(border_c, 1.2))
-            painter.drawRect(node_rect)
+            if p.is_modern:
+                painter.setBrush(QColor(p.accent if (is_focus and self._enabled) else p.bg_elevated))
+                painter.setPen(QPen(border_c, 1.4))
+                painter.drawEllipse(node_rect)
+            else:
+                painter.fillRect(node_rect, QColor(p.accent if (is_focus and self._enabled) else p.bg_elevated))
+                painter.setPen(QPen(border_c, 1.2))
+                painter.drawRect(node_rect)
 
         painter.restore()
         painter.end()

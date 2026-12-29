@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QMouseEvent, QResizeEvent, QShowEvent
+from PyQt6.QtCore import QPoint, Qt, QUrl, pyqtSignal
+from PyQt6.QtGui import QColor, QDesktopServices, QFont, QMouseEvent, QResizeEvent, QShowEvent
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QFrame,
@@ -13,6 +13,7 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QMenu,
     QPushButton,
     QScrollArea,
     QStackedWidget,
@@ -33,6 +34,7 @@ class AlbumCard(QFrame):
     """Clickable square album card showing artwork, title, artist, year, and codec."""
 
     clicked = pyqtSignal(object)  # Album
+    context_menu_requested = pyqtSignal(object, object)  # (Album, QPoint global)
 
     def __init__(
         self,
@@ -55,14 +57,17 @@ class AlbumCard(QFrame):
         art.set_artwork(album.artwork_hash)
         layout.addWidget(art, 0, Qt.AlignmentFlag.AlignCenter)
 
-        title = QLabel(album.album)
-        title.setStyleSheet(f"font-size: 12px; font-weight: 600; color: {palette.text_primary}; border: none;")
+        title = QLabel()
+        title.setObjectName("AlbumCardTitle")
+        title.setText(title.fontMetrics().elidedText(album.album, Qt.TextElideMode.ElideRight, 164))
         title.setToolTip(album.album)
         title.setMaximumWidth(166)
         layout.addWidget(title)
 
-        artist = QLabel(album.artist)
-        artist.setStyleSheet(f"font-size: 11px; color: {palette.text_secondary}; border: none;")
+        artist = QLabel()
+        artist.setObjectName("AlbumCardArtist")
+        artist.setText(artist.fontMetrics().elidedText(album.artist, Qt.TextElideMode.ElideRight, 164))
+        artist.setToolTip(album.artist)
         artist.setMaximumWidth(166)
         layout.addWidget(artist)
 
@@ -71,14 +76,10 @@ class AlbumCard(QFrame):
         meta_row.setSpacing(4)
         year_text = str(album.year) if album.year else "—"
         yr = QLabel(year_text)
-        yr.setStyleSheet(
-            f"font-family: '{mono_font_family()}'; font-size: 10px; color: {palette.text_muted}; border: none;"
-        )
+        yr.setObjectName("AlbumCardMeta")
         fmt = QLabel(album.codec_summary)
-        fmt_color = palette.accent if album.is_hires else palette.text_muted
-        fmt.setStyleSheet(
-            f"font-family: '{mono_font_family()}'; font-size: 9px; font-weight: 600; color: {fmt_color}; border: none;"
-        )
+        fmt.setObjectName("AlbumCardCodec")
+        fmt.setProperty("hires", album.is_hires)
         meta_row.addWidget(yr)
         meta_row.addStretch(1)
         meta_row.addWidget(fmt)
@@ -89,7 +90,54 @@ class AlbumCard(QFrame):
             self.clicked.emit(self._album)
             event.accept()
             return
+        if event and event.button() == Qt.MouseButton.RightButton:
+            self.context_menu_requested.emit(self._album, event.globalPosition().toPoint())
+            event.accept()
+            return
         super().mouseReleaseEvent(event)
+
+
+def _show_album_context_menu(
+    parent: QWidget,
+    db: LibraryDatabase,
+    album: Album,
+    global_pos: QPoint,
+    play_cb: pyqtSignal,
+    enqueue_end_cb: pyqtSignal,
+    add_pl_cb: pyqtSignal,
+) -> None:
+    """Display consistent right-click menu for album cards across Albums & Artists views."""
+    tracks = db.get_tracks(album=album.album, artist=album.artist, sort_by="track_number")
+    if not tracks:
+        return
+    menu = QMenu(parent)
+    act_play = menu.addAction("Play Album")
+    act_shuf = menu.addAction("Shuffle Album")
+    act_queue = menu.addAction("Add Album to Queue")
+    menu.addSeparator()
+    pl_menu = menu.addMenu("Add Album to Playlist")
+    pl_actions: dict[object, int] = {}
+    track_ids = [t.id for t in tracks if t.id is not None]
+    if pl_menu is not None:
+        playlists = db.list_playlists()
+        if playlists and track_ids:
+            for pl in playlists:
+                act = pl_menu.addAction(pl.name)
+                pl_actions[act] = pl.id
+        else:
+            disabled = pl_menu.addAction("(No playlists)")
+            if disabled is not None:
+                disabled.setEnabled(False)
+    chosen = menu.exec(global_pos)
+    if chosen == act_play:
+        play_cb.emit(tracks, 0, False)
+    elif chosen == act_shuf:
+        play_cb.emit(tracks, 0, True)
+    elif chosen == act_queue:
+        for trk in tracks:
+            enqueue_end_cb.emit(trk)
+    elif chosen in pl_actions and track_ids:
+        add_pl_cb.emit(pl_actions[chosen], track_ids)
 
 
 class AlbumDetailPane(QWidget):
@@ -97,6 +145,9 @@ class AlbumDetailPane(QWidget):
 
     back_requested = pyqtSignal()
     play_requested = pyqtSignal(list, int, bool)  # (tracks, start_index, shuffle)
+    enqueue_next_requested = pyqtSignal(object)  # Track
+    enqueue_end_requested = pyqtSignal(object)  # Track
+    add_to_playlist_requested = pyqtSignal(int, list)  # (playlist_id, track_ids)
 
     def __init__(
         self,
@@ -172,6 +223,8 @@ class AlbumDetailPane(QWidget):
         assert dv is not None
         dv.setVisible(False)
         dv.setDefaultSectionSize(34)
+        self._detail_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self._detail_table.customContextMenuRequested.connect(self._show_context_menu)
         self._detail_table.cellDoubleClicked.connect(self._on_detail_double_click)
         dh = self._detail_table.horizontalHeader()
         assert dh is not None
@@ -257,11 +310,53 @@ class AlbumDetailPane(QWidget):
         if self._tracks:
             self.play_requested.emit(list(self._tracks), 0, True)
 
+    def _show_context_menu(self, pos: QPoint) -> None:
+        row = self._detail_table.rowAt(pos.y())
+        if not (0 <= row < len(self._tracks)):
+            return
+        track = self._tracks[row]
+        menu = QMenu(self)
+        act_play = menu.addAction("Play Now")
+        act_next = menu.addAction("Play Next")
+        act_end = menu.addAction("Add to Queue")
+        menu.addSeparator()
+        pl_menu = menu.addMenu("Add to Playlist")
+        pl_actions: dict[object, int] = {}
+        if pl_menu is not None:
+            playlists = self._db.list_playlists()
+            if playlists and track.id is not None:
+                for pl in playlists:
+                    act = pl_menu.addAction(pl.name)
+                    pl_actions[act] = pl.id
+            else:
+                disabled = pl_menu.addAction("(No playlists)")
+                if disabled is not None:
+                    disabled.setEnabled(False)
+        menu.addSeparator()
+        act_reveal = menu.addAction("Open File Location")
+        viewport = self._detail_table.viewport()
+        if viewport is None:
+            return
+        chosen = menu.exec(viewport.mapToGlobal(pos))
+        if chosen == act_play:
+            self.play_requested.emit(list(self._tracks), row, False)
+        elif chosen == act_next:
+            self.enqueue_next_requested.emit(track)
+        elif chosen == act_end:
+            self.enqueue_end_requested.emit(track)
+        elif chosen == act_reveal:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(track.file_path).parent)))
+        elif chosen in pl_actions and track.id is not None:
+            self.add_to_playlist_requested.emit(pl_actions[chosen], [track.id])
+
 
 class AlbumsView(QWidget):
     """Switchable album grid and detailed album tracklist view."""
 
     play_requested = pyqtSignal(list, int, bool)  # (tracks, start_index, shuffle)
+    enqueue_next_requested = pyqtSignal(object)  # Track
+    enqueue_end_requested = pyqtSignal(object)  # Track
+    add_to_playlist_requested = pyqtSignal(int, list)  # (playlist_id, track_ids)
 
     def __init__(
         self,
@@ -300,6 +395,9 @@ class AlbumsView(QWidget):
         self._detail_pane = AlbumDetailPane(db, art_cache_dir, palette, back_label="BACK TO ALBUMS")
         self._detail_pane.back_requested.connect(self._show_grid)
         self._detail_pane.play_requested.connect(self.play_requested.emit)
+        self._detail_pane.enqueue_next_requested.connect(self.enqueue_next_requested.emit)
+        self._detail_pane.enqueue_end_requested.connect(self.enqueue_end_requested.emit)
+        self._detail_pane.add_to_playlist_requested.connect(self.add_to_playlist_requested.emit)
         self._stack.addWidget(self._detail_pane)
 
     def set_palette(self, palette: ThemePalette) -> None:
@@ -349,7 +447,19 @@ class AlbumsView(QWidget):
         for idx, album in enumerate(self._albums):
             card = AlbumCard(album, self._art_cache_dir, self._palette)
             card.clicked.connect(self._open_album)
+            card.context_menu_requested.connect(self._on_card_context_menu)
             self._grid.addWidget(card, idx // cols, idx % cols)
+
+    def _on_card_context_menu(self, album: Album, global_pos: QPoint) -> None:
+        _show_album_context_menu(
+            self,
+            self._db,
+            album,
+            global_pos,
+            self.play_requested,
+            self.enqueue_end_requested,
+            self.add_to_playlist_requested,
+        )
 
     def showEvent(self, event: QShowEvent | None) -> None:
         super().showEvent(event)

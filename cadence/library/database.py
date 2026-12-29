@@ -31,6 +31,11 @@ _SORT_COLUMNS: dict[str, str] = {
 }
 
 
+def _escape_like(query: str) -> str:
+    """Escape SQL LIKE wildcards so literal user searches match accurately."""
+    return query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def _row_to_track(row: sqlite3.Row) -> Track:
     return Track(
         id=int(row["id"]),
@@ -315,9 +320,10 @@ class LibraryDatabase:
 
         q = search.strip()
         if q:
-            like = f"%{q}%"
+            like = f"%{_escape_like(q)}%"
             clauses.append(
-                "(title LIKE ? OR artist LIKE ? OR album LIKE ? OR album_artist LIKE ? OR genre LIKE ? OR codec LIKE ?)"
+                "(title LIKE ? ESCAPE '\\' OR artist LIKE ? ESCAPE '\\' OR album LIKE ? ESCAPE '\\' "
+                "OR album_artist LIKE ? ESCAPE '\\' OR genre LIKE ? ESCAPE '\\' OR codec LIKE ? ESCAPE '\\')"
             )
             params.extend([like, like, like, like, like, like])
 
@@ -360,13 +366,17 @@ class LibraryDatabase:
         if not track_ids:
             return []
         unique_ids = list(dict.fromkeys(track_ids))
-        placeholders = ",".join("?" for _ in unique_ids)
+        by_id: dict[int, Track] = {}
         with self._lock:
-            rows = self._conn.execute(
-                f"SELECT * FROM tracks WHERE id IN ({placeholders})",
-                unique_ids,
-            ).fetchall()
-        by_id = {int(r["id"]): _row_to_track(r) for r in rows}
+            for chunk_start in range(0, len(unique_ids), 500):
+                chunk = unique_ids[chunk_start : chunk_start + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = self._conn.execute(
+                    f"SELECT * FROM tracks WHERE id IN ({placeholders})",
+                    chunk,
+                ).fetchall()
+                for r in rows:
+                    by_id[int(r["id"])] = _row_to_track(r)
         return [by_id[tid] for tid in track_ids if tid in by_id]
 
     def get_albums(self, search: str = "", artist: str | None = None) -> list[Album]:
@@ -374,8 +384,10 @@ class LibraryDatabase:
         params: list[object] = []
         q = search.strip()
         if q:
-            like = f"%{q}%"
-            clauses.append("(album LIKE ? OR album_artist LIKE ? OR artist LIKE ?)")
+            like = f"%{_escape_like(q)}%"
+            clauses.append(
+                "(album LIKE ? ESCAPE '\\' OR album_artist LIKE ? ESCAPE '\\' OR artist LIKE ? ESCAPE '\\')"
+            )
             params.extend([like, like, like])
         if artist is not None:
             clauses.append("(album_artist = ? COLLATE NOCASE OR artist = ? COLLATE NOCASE)")
@@ -433,8 +445,8 @@ class LibraryDatabase:
         params: list[object] = []
         q = search.strip()
         if q:
-            like = f"%{q}%"
-            clauses.append("(album_artist LIKE ? OR artist LIKE ?)")
+            like = f"%{_escape_like(q)}%"
+            clauses.append("(album_artist LIKE ? ESCAPE '\\' OR artist LIKE ? ESCAPE '\\')")
             params.extend([like, like])
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         sql = f"""
@@ -466,8 +478,8 @@ class LibraryDatabase:
                 """
                 SELECT
                     COUNT(*) AS track_count,
-                    COUNT(DISTINCT album) AS album_count,
-                    COUNT(DISTINCT COALESCE(NULLIF(album_artist, ''), artist)) AS artist_count,
+                    COUNT(DISTINCT LOWER(album) || char(31) || LOWER(COALESCE(NULLIF(album_artist, ''), artist))) AS album_count,
+                    COUNT(DISTINCT LOWER(COALESCE(NULLIF(album_artist, ''), artist))) AS artist_count,
                     COALESCE(SUM(duration), 0) AS total_duration,
                     SUM(CASE WHEN COALESCE(bit_depth, 0) >= 24 OR COALESCE(sample_rate, 0) > 48000 THEN 1 ELSE 0 END) AS hires_count
                 FROM tracks
@@ -515,10 +527,34 @@ class LibraryDatabase:
         ]
 
     def get_playlist(self, playlist_id: int) -> Playlist | None:
-        for pl in self.list_playlists():
-            if pl.id == playlist_id:
-                return pl
-        return None
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT
+                    p.id,
+                    p.name,
+                    p.created_at,
+                    p.updated_at,
+                    COUNT(pt.track_id) AS track_count,
+                    COALESCE(SUM(t.duration), 0) AS total_duration
+                FROM playlists p
+                LEFT JOIN playlist_tracks pt ON pt.playlist_id = p.id
+                LEFT JOIN tracks t ON t.id = pt.track_id
+                WHERE p.id = ?
+                GROUP BY p.id
+                """,
+                (playlist_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return Playlist(
+            id=int(row["id"]),
+            name=str(row["name"]),
+            track_count=int(row["track_count"] or 0),
+            total_duration=float(row["total_duration"] or 0.0),
+            created_at=float(row["created_at"]),
+            updated_at=float(row["updated_at"]),
+        )
 
     def create_playlist(self, name: str) -> Playlist:
         clean = name.strip()

@@ -86,14 +86,22 @@ class QueueManager:
 
     # ── Mutations ────────────────────────────────────────────────────────────
 
-    def set_queue(self, tracks: Sequence[Track], start_index: int = 0) -> Track | None:
+    def set_queue(
+        self,
+        tracks: Sequence[Track],
+        start_index: int = 0,
+        random_start: bool = False,
+    ) -> Track | None:
         self._tracks = list(tracks)
         if not self._tracks:
             self._current_index = -1
             self._shuffle_order = []
             self._shuffle_pos = -1
             return None
-        self._current_index = max(0, min(start_index, len(self._tracks) - 1))
+        if random_start and self._shuffle:
+            self._current_index = self._rng.randrange(len(self._tracks))
+        else:
+            self._current_index = max(0, min(start_index, len(self._tracks) - 1))
         self._rebuild_shuffle_order(anchor_index=self._current_index)
         return self._tracks[self._current_index]
 
@@ -134,6 +142,7 @@ class QueueManager:
         if not (0 <= index < len(self._tracks)):
             return False
         was_current = index == self._current_index
+        old_spos = self._shuffle_pos
         self._tracks.pop(index)
         if not self._tracks:
             self._current_index = -1
@@ -148,6 +157,12 @@ class QueueManager:
             new_order.append(i - 1 if i > index else i)
         self._shuffle_order = new_order
 
+        if self._shuffle and was_current and self._shuffle_order:
+            new_spos = min(max(old_spos, 0), len(self._shuffle_order) - 1)
+            self._shuffle_pos = new_spos
+            self._current_index = self._shuffle_order[new_spos]
+            return True
+
         if index < self._current_index:
             self._current_index -= 1
         elif was_current:
@@ -161,6 +176,25 @@ class QueueManager:
         else:
             self._shuffle_pos = -1
         return was_current
+
+    def move_in_playback_order(self, from_row: int, to_row: int) -> None:
+        """Move track between playback-order positions without re-randomizing shuffle."""
+        if not self._shuffle:
+            self.move(from_row, to_row)
+            return
+        if not self._tracks:
+            return
+        if not self._shuffle_order:
+            self._rebuild_shuffle_order(anchor_index=self._current_index)
+        n = len(self._shuffle_order)
+        if not (0 <= from_row < n and 0 <= to_row < n) or from_row == to_row:
+            return
+        moved_idx = self._shuffle_order.pop(from_row)
+        self._shuffle_order.insert(to_row, moved_idx)
+        if self._current_index in self._shuffle_order:
+            self._shuffle_pos = self._shuffle_order.index(self._current_index)
+        else:
+            self._shuffle_pos = 0
 
     def move(self, from_idx: int, to_idx: int) -> None:
         """Move track from *from_idx* to *to_idx*, updating current index safely."""

@@ -6,7 +6,7 @@ from PyQt6.QtCore import QRectF, QSize, Qt
 from PyQt6.QtGui import QColor, QMouseEvent, QPainter, QPen
 from PyQt6.QtWidgets import QPushButton, QWidget
 
-from cadence.ui.icons import render_icon
+from cadence.ui.icons import render_icon_pixmap
 from cadence.ui.theme import CHARCOAL, ThemePalette
 
 
@@ -75,6 +75,51 @@ class TransportButton(QPushButton):
         w = float(self.width())
         h = float(self.height())
 
+        if p.is_modern:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            radius = h / 2.0 if self._primary else 8.0
+            rect = QRectF(0.5, 0.5, w - 1.0, h - 1.0)
+            if self._primary:
+                bg_c = QColor(p.accent_pressed if self._pressed else (p.accent_hover if self._hovered else p.accent))
+                border_c = QColor(bg_c)
+                fg = p.accent_text
+            else:
+                if self._pressed:
+                    bg_c = QColor(p.bg_active)
+                    bg_c.setAlpha(185)
+                elif self._hovered:
+                    bg_c = QColor(p.bg_hover)
+                    bg_c.setAlpha(165)
+                elif self._show_led and self._led_active:
+                    bg_c = QColor(p.accent)
+                    bg_c.setAlpha(48)
+                else:
+                    bg_c = QColor(p.bg_surface)
+                    bg_c.setAlpha(120)
+                if self._show_led and self._led_active:
+                    border_c = QColor(p.accent)
+                    border_c.setAlpha(150)
+                    fg = p.accent
+                else:
+                    border_c = QColor(255, 255, 255, 42 if self._hovered else 24)
+                    fg = p.text_primary
+
+            painter.setBrush(bg_c)
+            painter.setPen(QPen(border_c, 1.0))
+            painter.drawRoundedRect(rect, radius, radius)
+
+            if self._show_led and self._led_active and not self._primary:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(p.accent))
+                painter.drawEllipse(QRectF(w / 2.0 - 2.0, h - 5.2, 4.0, 4.0))
+
+            pm = render_icon_pixmap(self._icon_name, fg, self._icon_px)
+            ix = int((w - self._icon_px) / 2)
+            iy = int((h - self._icon_px) / 2) - (1 if self._show_led and not self._primary else 0)
+            painter.drawPixmap(ix, iy, pm)
+            painter.end()
+            return
+
         if self._primary:
             bg = p.accent_pressed if self._pressed else (p.accent_hover if self._hovered else p.accent)
             border = bg
@@ -103,8 +148,7 @@ class TransportButton(QPushButton):
                 QColor(p.accent),
             )
 
-        icon = render_icon(self._icon_name, fg, self._icon_px)
-        pm = icon.pixmap(self._icon_px, self._icon_px)
+        pm = render_icon_pixmap(self._icon_name, fg, self._icon_px)
         ix = int((w - self._icon_px) / 2)
         iy = int((h - self._icon_px) / 2) - (1 if self._show_led and not self._primary else 0)
         painter.drawPixmap(ix, iy, pm)

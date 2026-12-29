@@ -430,6 +430,52 @@ class UiSmokeTests(unittest.TestCase):
         self.win.apply_theme("charcoal", persist=False)
         self.app.processEvents()
 
+    def test_ambient_theme_adapts_to_artwork_and_restores_retro(self) -> None:
+        self.win.show()
+        self.win.apply_theme("ambient", persist=False)
+        self.app.processEvents()
+
+        self.assertTrue(self.win._palette.is_modern)
+        self.assertLess(self.win.windowOpacity(), 1.0)
+
+        tracks = self.controller.queue.tracks
+        distinct_art = []
+        seen_hashes: set[str] = set()
+        for trk in tracks:
+            if trk.artwork_hash and trk.artwork_hash not in seen_hashes:
+                seen_hashes.add(trk.artwork_hash)
+                distinct_art.append(trk)
+        self.assertGreaterEqual(len(distinct_art), 2)
+
+        self.win._on_track_changed(distinct_art[0])
+        self.app.processEvents()
+        accent_first = self.win._palette.accent
+
+        self.win._on_track_changed(distinct_art[1])
+        self.app.processEvents()
+        accent_second = self.win._palette.accent
+        self.assertNotEqual(accent_first, accent_second)
+
+        self.win.apply_theme("charcoal", persist=False)
+        self.app.processEvents()
+        self.assertFalse(self.win._palette.is_modern)
+        self.assertAlmostEqual(self.win.windowOpacity(), 1.0, delta=0.01)
+
+    def test_queue_panel_reflects_shuffle_order(self) -> None:
+        self.win.show()
+        self.win.toggle_queue_panel()
+        self.app.processEvents()
+
+        self.controller.toggle_shuffle()
+        self.app.processEvents()
+        entries, active_row = self.controller.queue.ordered_queue()
+        self.assertEqual(self.win.queue_panel._list.count(), len(entries))
+        self.assertIn("SHF", self.win.queue_panel._count_label.text())
+        if active_row >= 0:
+            active_item = self.win.queue_panel._list.item(active_row)
+            assert active_item is not None
+            self.assertTrue(active_item.text().startswith("▶ "))
+
     def test_app_icon_assets_load(self) -> None:
         for name in ("cadence.svg", "cadence.png", "cadence_256.png", "cadence.ico", "cadence.icns"):
             self.assertTrue(app_asset_path(name).exists(), f"Missing icon asset: {name}")

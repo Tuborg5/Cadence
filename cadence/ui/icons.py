@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import sys
 from pathlib import Path
 
@@ -29,8 +30,9 @@ def load_app_icon() -> QIcon:
     return render_icon("now_playing", "#E86A17", size=64)
 
 
-def render_icon(name: str, color: str, size: int = 16, dpr: float = 2.0) -> QIcon:
-    """Draw a minimal industrial vector icon at HiDPI resolution."""
+@functools.lru_cache(maxsize=256)
+def render_icon_pixmap(name: str, color: str, size: int = 16, dpr: float = 2.0) -> QPixmap:
+    """Draw (and cache) a minimal industrial vector icon at HiDPI resolution."""
     px_size = max(12, int(round(size * dpr)))
     pm = QPixmap(px_size, px_size)
     pm.setDevicePixelRatio(dpr)
@@ -242,4 +244,9 @@ def render_icon(name: str, color: str, size: int = 16, dpr: float = 2.0) -> QIco
         painter.drawLine(QPointF(s * 0.44, s * 0.72), QPointF(s * 0.22, s * 0.50))
 
     painter.end()
-    return QIcon(pm)
+    return pm
+
+
+def render_icon(name: str, color: str, size: int = 16, dpr: float = 2.0) -> QIcon:
+    """Return a cached HiDPI QIcon for a minimal industrial vector glyph."""
+    return QIcon(render_icon_pixmap(name, color, size, dpr))

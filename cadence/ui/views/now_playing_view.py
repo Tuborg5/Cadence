@@ -5,8 +5,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from pathlib import Path
 
-from PyQt6.QtCore import QPoint, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QFont
+from PyQt6.QtCore import QEvent, QObject, QPoint, Qt, pyqtSignal
+from PyQt6.QtGui import QColor, QFont, QKeyEvent
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QFrame,
@@ -23,7 +23,15 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from cadence.core.models import RepeatMode, Track, format_bitrate, format_duration, format_sample_rate
+from cadence.core.models import (
+    AudioOutputStats,
+    PlaybackState,
+    RepeatMode,
+    Track,
+    format_bitrate,
+    format_duration,
+    format_sample_rate,
+)
 from cadence.ui.theme import CHARCOAL, ThemePalette, mono_font_family
 from cadence.ui.widgets.album_art import AlbumArtFrame
 from cadence.ui.widgets.spec_badge import SpecBadge
@@ -86,9 +94,17 @@ class NowPlayingView(QWidget):
         meta_col.setSpacing(7)
         meta_col.setAlignment(Qt.AlignmentFlag.AlignTop)
 
+        legend_row = QHBoxLayout()
+        legend_row.setSpacing(10)
         legend = QLabel("NOW PLAYING  //  SIGNAL MONITOR")
         legend.setObjectName("SectionLegend")
-        meta_col.addWidget(legend)
+        self._status_pill = QLabel("STOPPED")
+        self._status_pill.setObjectName("StatusPill")
+        self._status_pill.setProperty("state", "stopped")
+        legend_row.addWidget(legend)
+        legend_row.addWidget(self._status_pill)
+        legend_row.addStretch(1)
+        meta_col.addLayout(legend_row)
 
         self._title = QLabel("NO TRACK LOADED")
         self._title.setStyleSheet("font-size: 26px; font-weight: 700;")
@@ -176,6 +192,7 @@ class NowPlayingView(QWidget):
         self._queue_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._queue_table.customContextMenuRequested.connect(self._show_queue_context_menu)
         self._queue_table.cellDoubleClicked.connect(self._on_queue_double_click)
+        self._queue_table.installEventFilter(self)
         vh = self._queue_table.verticalHeader()
         assert vh is not None
         vh.setVisible(False)
@@ -344,10 +361,38 @@ class NowPlayingView(QWidget):
             if active_item is not None:
                 self._queue_table.scrollToItem(active_item, QAbstractItemView.ScrollHint.PositionAtCenter)
 
+    def set_playback_state(
+        self,
+        state: PlaybackState,
+        output_stats: AudioOutputStats | None = None,
+    ) -> None:
+        self._status_pill.setText(state.value.upper())
+        state_prop = "playing" if state == PlaybackState.PLAYING else "idle"
+        if self._status_pill.property("state") != state_prop:
+            self._status_pill.setProperty("state", state_prop)
+            style = self._status_pill.style()
+            if style is not None:
+                style.unpolish(self._status_pill)
+                style.polish(self._status_pill)
+        if output_stats is not None:
+            parts = [output_stats.backend_name]
+            if output_stats.sample_rate:
+                parts.append(format_sample_rate(output_stats.sample_rate))
+            self._cell_eng.set_value(" • ".join(parts))
+
     def _on_queue_double_click(self, row: int, _col: int) -> None:
         if 0 <= row < len(self._queue_entries):
             queue_idx = self._queue_entries[row][0]
             self.queue_track_activated.emit(queue_idx)
+
+    def eventFilter(self, obj: QObject | None, event: QEvent | None) -> bool:
+        if obj is self._queue_table and event is not None and event.type() == QEvent.Type.KeyPress:
+            if isinstance(event, QKeyEvent) and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                row = self._queue_table.currentRow()
+                if 0 <= row < len(self._queue_entries):
+                    self.queue_track_activated.emit(self._queue_entries[row][0])
+                    return True
+        return super().eventFilter(obj, event)
 
     def _show_queue_context_menu(self, pos: QPoint) -> None:
         row = self._queue_table.rowAt(pos.y())

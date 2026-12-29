@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PyQt6.QtCore import QPoint, Qt, QUrl, pyqtSignal
-from PyQt6.QtGui import QColor, QDesktopServices, QFont
+from PyQt6.QtCore import QEvent, QObject, QPoint, Qt, QUrl, pyqtSignal
+from PyQt6.QtGui import QColor, QDesktopServices, QFont, QKeyEvent
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QHeaderView,
     QLabel,
     QMenu,
+    QPushButton,
     QStackedLayout,
     QTableWidget,
     QTableWidgetItem,
@@ -34,6 +35,7 @@ class LibraryView(QWidget):
     enqueue_end_requested = pyqtSignal(object)  # Track
     add_to_playlist_requested = pyqtSignal(int, list)  # (playlist_id, track_ids)
     open_settings_requested = pyqtSignal()
+    clear_search_requested = pyqtSignal()
 
     def __init__(
         self,
@@ -68,6 +70,7 @@ class LibraryView(QWidget):
         self._table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._table.customContextMenuRequested.connect(self._show_context_menu)
         self._table.cellDoubleClicked.connect(self._on_double_click)
+        self._table.installEventFilter(self)
 
         header = self._table.horizontalHeader()
         assert header is not None
@@ -96,11 +99,25 @@ class LibraryView(QWidget):
         self._empty_title = QLabel("LIBRARY EMPTY")
         self._empty_title.setObjectName("SectionLegend")
         self._empty_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._empty_sub = QLabel("Add a music folder in Settings to index FLAC, WAV, ALAC, MP3, and OGG files.")
+        self._empty_sub = QLabel(
+            "Add a music folder in Settings to index FLAC, WAV, ALAC, MP3, OGG, and Opus files."
+        )
         self._empty_sub.setObjectName("SecondaryText")
         self._empty_sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._btn_add_folder = QPushButton("+ ADD MUSIC FOLDER")
+        self._btn_add_folder.setObjectName("AccentButton")
+        self._btn_add_folder.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_add_folder.clicked.connect(self.open_settings_requested.emit)
+        self._btn_clear_filter = QPushButton("CLEAR FILTER")
+        self._btn_clear_filter.setObjectName("GhostButton")
+        self._btn_clear_filter.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_clear_filter.clicked.connect(self.clear_search_requested.emit)
+        self._btn_clear_filter.hide()
         empty_layout.addWidget(self._empty_title)
         empty_layout.addWidget(self._empty_sub)
+        empty_layout.addSpacing(8)
+        empty_layout.addWidget(self._btn_add_folder, 0, Qt.AlignmentFlag.AlignCenter)
+        empty_layout.addWidget(self._btn_clear_filter, 0, Qt.AlignmentFlag.AlignCenter)
 
         self._stack.addWidget(self._table)
         self._stack.addWidget(empty)
@@ -131,11 +148,15 @@ class LibraryView(QWidget):
             if self._search.strip():
                 self._empty_title.setText("NO MATCHING TRACKS")
                 self._empty_sub.setText(f'No tracks matched "{self._search.strip()}".')
+                self._btn_add_folder.hide()
+                self._btn_clear_filter.show()
             else:
                 self._empty_title.setText("LIBRARY EMPTY")
                 self._empty_sub.setText(
-                    "Add a music folder in Settings to index FLAC, WAV, ALAC, MP3, and OGG files."
+                    "Add a music folder in Settings to index FLAC, WAV, ALAC, MP3, OGG, and Opus files."
                 )
+                self._btn_clear_filter.hide()
+                self._btn_add_folder.show()
             self._stack.setCurrentIndex(1)
             return
         self._stack.setCurrentIndex(0)
@@ -220,6 +241,15 @@ class LibraryView(QWidget):
     def _on_double_click(self, row: int, _col: int) -> None:
         if 0 <= row < len(self._tracks):
             self.play_requested.emit(list(self._tracks), row)
+
+    def eventFilter(self, obj: QObject | None, event: QEvent | None) -> bool:
+        if obj is self._table and event is not None and event.type() == QEvent.Type.KeyPress:
+            if isinstance(event, QKeyEvent) and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                row = self._table.currentRow()
+                if 0 <= row < len(self._tracks):
+                    self.play_requested.emit(list(self._tracks), row)
+                    return True
+        return super().eventFilter(obj, event)
 
     def _show_context_menu(self, pos: QPoint) -> None:
         row = self._table.rowAt(pos.y())

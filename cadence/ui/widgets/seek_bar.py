@@ -14,6 +14,8 @@ class PrecisionSeekBar(QWidget):
     """Tactile recessed progress rail with hairline scale ticks and vertical needle."""
 
     seek_requested = pyqtSignal(float)  # seconds
+    preview_changed = pyqtSignal(float)  # seconds while dragging
+    preview_ended = pyqtSignal()
 
     def __init__(self, palette: ThemePalette = CHARCOAL, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -46,6 +48,7 @@ class PrecisionSeekBar(QWidget):
         ratio = self._ratio_from_x(x)
         if self._duration > 0:
             self._position = ratio * self._duration
+            self.preview_changed.emit(self._position)
         self.update()
 
     def mousePressEvent(self, event: QMouseEvent | None) -> None:
@@ -80,6 +83,7 @@ class PrecisionSeekBar(QWidget):
                 target = self._ratio_from_x(event.position().x()) * self._duration
                 self._position = target
                 self.seek_requested.emit(target)
+            self.preview_ended.emit()
             self.update()
             event.accept()
             return
@@ -91,12 +95,47 @@ class PrecisionSeekBar(QWidget):
 
     def paintEvent(self, _event: object) -> None:
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
         p = self._palette
 
         pad = 4.0
         w = float(self.width())
         track_w = max(1.0, w - pad * 2)
+
+        if p.is_modern:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            track_h = 5.0
+            track_y = (float(self.height()) - track_h) / 2.0
+            trough = QRectF(pad, track_y, track_w, track_h)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(255, 255, 255, 36))
+            painter.drawRoundedRect(trough, 2.5, 2.5)
+
+            if self._hover_ratio is not None and self._duration > 0 and not self._dragging:
+                hx = pad + track_w * self._hover_ratio
+                painter.setBrush(QColor(255, 255, 255, 26))
+                painter.drawRoundedRect(QRectF(pad, track_y, max(1.0, hx - pad), track_h), 2.5, 2.5)
+
+            ratio = 0.0
+            if self._duration > 0:
+                ratio = max(0.0, min(1.0, self._position / self._duration))
+            if ratio > 0:
+                fill_w = max(track_h, track_w * ratio)
+                painter.setBrush(QColor(p.accent))
+                painter.drawRoundedRect(QRectF(pad, track_y, fill_w, track_h), 2.5, 2.5)
+                if self._dragging or self._hover_ratio is not None:
+                    kx = pad + track_w * ratio
+                    ky = track_y + track_h / 2.0
+                    glow = QColor(p.accent)
+                    glow.setAlpha(75)
+                    painter.setBrush(glow)
+                    painter.drawEllipse(QRectF(kx - 7.5, ky - 7.5, 15.0, 15.0))
+                    painter.setBrush(QColor(p.text_primary if self._dragging else p.accent_hover))
+                    painter.setPen(QPen(QColor(p.bg_recessed), 1.5))
+                    painter.drawEllipse(QRectF(kx - 5.0, ky - 5.0, 10.0, 10.0))
+            painter.end()
+            return
+
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
         track_y = 6.0
         track_h = 6.0
 

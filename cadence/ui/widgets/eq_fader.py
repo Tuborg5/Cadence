@@ -31,6 +31,9 @@ class EqBandFader(QWidget):
         self._enabled_visual = True
         self._dragging = False
         self._hovered = False
+        self._mono_font = QFont(mono_font_family(), 9)
+        self._mono_bold_font = QFont(mono_font_family(), 9)
+        self._mono_bold_font.setWeight(QFont.Weight.DemiBold)
 
         self.setMinimumSize(46, 178)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -148,9 +151,11 @@ class EqBandFader(QWidget):
         cx = slot.center().x()
         active_color = QColor(p.accent if self._enabled_visual else p.text_muted)
 
-        mono = QFont(mono_font_family(), 9)
-        mono_bold = QFont(mono_font_family(), 9)
-        mono_bold.setWeight(QFont.Weight.DemiBold)
+        mono = self._mono_font
+        mono_bold = self._mono_bold_font
+
+        if p.is_modern:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
         # Top numeric dB readout
         readout = f"{self._value:+.1f}" if abs(self._value) >= 0.05 else "0.0"
@@ -167,15 +172,23 @@ class EqBandFader(QWidget):
         for db in (12, 6, 0, -6, -12):
             ty = self._db_to_y(float(db), slot)
             tick_len = 8.0 if db == 0 else 4.0
-            tick_c = QColor(p.border_strong if db == 0 else p.border)
+            if p.is_modern:
+                tick_c = QColor(255, 255, 255, 55 if db == 0 else 24)
+            else:
+                tick_c = QColor(p.border_strong if db == 0 else p.border)
             painter.setPen(QPen(tick_c, 1))
             painter.drawLine(QPointF(slot.left() - 3.0 - tick_len, ty), QPointF(slot.left() - 3.0, ty))
             painter.drawLine(QPointF(slot.right() + 3.0, ty), QPointF(slot.right() + 3.0 + tick_len, ty))
 
         # Recessed vertical slot
-        painter.fillRect(slot, QColor(p.bg_recessed))
-        painter.setPen(QPen(QColor(p.border_strong), 1))
-        painter.drawRect(slot)
+        if p.is_modern:
+            painter.setBrush(QColor(255, 255, 255, 26))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawRoundedRect(slot, 3.0, 3.0)
+        else:
+            painter.fillRect(slot, QColor(p.bg_recessed))
+            painter.setPen(QPen(QColor(p.border_strong), 1))
+            painter.drawRect(slot)
 
         # Active fill growing up or down from 0 dB center detent
         zero_y = self._db_to_y(0.0, slot)
@@ -183,20 +196,37 @@ class EqBandFader(QWidget):
         if abs(thumb_y - zero_y) >= 1.0:
             bar_top = min(zero_y, thumb_y)
             bar_h = abs(thumb_y - zero_y)
-            painter.fillRect(QRectF(slot.left() + 1.0, bar_top, slot.width() - 2.0, bar_h), active_color)
+            if p.is_modern:
+                painter.setBrush(active_color)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.drawRoundedRect(QRectF(slot.left(), bar_top, slot.width(), bar_h), 3.0, 3.0)
+            else:
+                painter.fillRect(QRectF(slot.left() + 1.0, bar_top, slot.width() - 2.0, bar_h), active_color)
 
         # Machined horizontal fader cap
         cap_w = 24.0
         cap_h = 10.0
         cap_rect = QRectF(cx - cap_w / 2.0, thumb_y - cap_h / 2.0, cap_w, cap_h)
-        painter.fillRect(cap_rect, QColor(p.bg_elevated))
-        border_c = QColor(
-            p.accent if (self._dragging or self._hovered) and self._enabled_visual else p.text_primary
-        )
-        if not self._enabled_visual:
-            border_c = QColor(p.border_strong)
-        painter.setPen(QPen(border_c, 1.2))
-        painter.drawRect(cap_rect)
+        if p.is_modern:
+            cap_bg = QColor(p.bg_elevated)
+            cap_bg.setAlpha(235)
+            border_c = QColor(
+                p.accent if (self._dragging or self._hovered) and self._enabled_visual else p.text_primary
+            )
+            if not self._enabled_visual:
+                border_c = QColor(p.border_strong)
+            painter.setBrush(cap_bg)
+            painter.setPen(QPen(border_c, 1.2))
+            painter.drawRoundedRect(cap_rect, 4.0, 4.0)
+        else:
+            painter.fillRect(cap_rect, QColor(p.bg_elevated))
+            border_c = QColor(
+                p.accent if (self._dragging or self._hovered) and self._enabled_visual else p.text_primary
+            )
+            if not self._enabled_visual:
+                border_c = QColor(p.border_strong)
+            painter.setPen(QPen(border_c, 1.2))
+            painter.drawRect(cap_rect)
 
         # Center hairline on cap
         painter.setPen(QPen(active_color if abs(self._value) >= 0.05 else QColor(p.text_muted), 1.2))

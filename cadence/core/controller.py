@@ -54,7 +54,11 @@ class PlaybackController(QObject):
         self._state = PlaybackState.STOPPED
         self._position = 0.0
         self._duration = 0.0
-        self._volume = int(db.get_setting("volume", "80") or "80")
+        raw_vol = db.get_setting("volume", "80")
+        try:
+            self._volume = max(0, min(100, int(raw_vol or "80")))
+        except (TypeError, ValueError):
+            self._volume = 80
         self._muted = db.get_setting("muted", "0") == "1"
         self._gapless = db.get_setting("gapless", "1") == "1"
         self._exclusive = db.get_setting("exclusive_mode", "0") == "1"
@@ -143,13 +147,15 @@ class PlaybackController(QObject):
         tracks: Sequence[Track],
         start_index: int = 0,
         shuffle: bool | None = None,
+        random_start: bool | None = None,
     ) -> None:
         if not tracks:
             return
         if shuffle is not None:
             self.queue.set_shuffle(shuffle)
             self.modes_changed.emit(self.queue.shuffle, self.queue.repeat_mode)
-        track = self.queue.set_queue(tracks, start_index=start_index)
+        use_random = (shuffle is True and start_index == 0) if random_start is None else random_start
+        track = self.queue.set_queue(tracks, start_index=start_index, random_start=use_random)
         self._start_current(track)
         self.queue_changed.emit()
         self._persist_queue()
@@ -202,6 +208,12 @@ class PlaybackController(QObject):
         self.queue_changed.emit()
         self._persist_queue()
 
+    def move_queue_playback_item(self, from_row: int, to_row: int) -> None:
+        self.queue.move_in_playback_order(from_row, to_row)
+        self._sync_gapless_next()
+        self.queue_changed.emit()
+        self._persist_queue()
+
     def clear_queue(self) -> None:
         self.queue.clear()
         self.stop()
@@ -248,15 +260,17 @@ class PlaybackController(QObject):
         self._engine.seek(self._position)
         self.position_changed.emit(self._position, self.duration)
 
-    def set_volume(self, volume: int) -> None:
+    def set_volume(self, volume: int, persist: bool = True) -> None:
         clamped = max(0, min(100, int(volume)))
         self._volume = clamped
         if self._muted and clamped > 0:
             self._muted = False
             self._engine.set_mute(False)
-            self._db.set_setting("muted", "0")
+            if persist:
+                self._db.set_setting("muted", "0")
         self._engine.set_volume(clamped)
-        self._db.set_setting("volume", str(clamped))
+        if persist:
+            self._db.set_setting("volume", str(clamped))
         self.volume_changed.emit(self._volume, self._muted)
 
     def toggle_mute(self) -> None:
@@ -406,7 +420,14 @@ class PlaybackController(QObject):
         ids, current_idx, shuffle, repeat_mode = self._db.load_queue_state()
         self.queue.set_repeat_mode(repeat_mode)
         if ids:
+            target_id = ids[current_idx] if 0 <= current_idx < len(ids) else None
             tracks = self._db.get_tracks_by_ids(ids)
             if tracks:
-                self.queue.set_queue(tracks, start_index=max(0, min(current_idx, len(tracks) - 1)))
+                resolved_idx = max(0, min(current_idx, len(tracks) - 1))
+                if target_id is not None:
+                    for idx, track in enumerate(tracks):
+                        if track.id == target_id:
+                            resolved_idx = idx
+                            break
+                self.queue.set_queue(tracks, start_index=resolved_idx)
         self.queue.set_shuffle(shuffle)

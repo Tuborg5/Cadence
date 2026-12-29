@@ -101,3 +101,46 @@ class QueueManagerTests(unittest.TestCase):
         self.assertEqual(shuf_active2, 1)
         self.assertEqual(shuf_entries2[1][1].id, nxt.id)
         self.assertEqual(qm.current_index, shuf_entries2[1][0])
+
+    def test_random_start_under_shuffle(self) -> None:
+        tracks = [_trk(i) for i in range(1, 13)]
+        starts: set[int] = set()
+        for seed in range(10):
+            qm = QueueManager(rng=random.Random(seed))
+            qm.set_shuffle(True)
+            chosen = qm.set_queue(tracks, start_index=0, random_start=True)
+            assert chosen is not None and chosen.id is not None
+            starts.add(chosen.id)
+        self.assertGreater(len(starts), 1)
+        self.assertTrue(any(tid != 1 for tid in starts))
+
+    def test_remove_active_under_shuffle_advances_along_deck(self) -> None:
+        qm = QueueManager(rng=random.Random(19))
+        qm.set_queue([_trk(1), _trk(2), _trk(3), _trk(4)], start_index=0)
+        qm.set_shuffle(True)
+        entries, active_row = qm.ordered_queue()
+        self.assertEqual(active_row, 0)
+        expected_next_id = entries[1][1].id
+
+        changed = qm.remove_at(qm.current_index)
+        self.assertTrue(changed)
+        cur = qm.current_track()
+        assert cur is not None
+        self.assertEqual(cur.id, expected_next_id)
+
+    def test_move_in_playback_order_preserves_shuffle_deck(self) -> None:
+        qm = QueueManager(rng=random.Random(23))
+        qm.set_queue([_trk(1), _trk(2), _trk(3), _trk(4)], start_index=0)
+        qm.set_shuffle(True)
+        before_entries, _before_active = qm.ordered_queue()
+        before_ids = [t.id for _qi, t in before_entries]
+
+        qm.move_in_playback_order(3, 1)
+        after_entries, after_active = qm.ordered_queue()
+        after_ids = [t.id for _qi, t in after_entries]
+        expected_ids = [before_ids[0], before_ids[3], before_ids[1], before_ids[2]]
+        self.assertEqual(after_ids, expected_ids)
+        self.assertEqual(after_active, 0)
+        cur = qm.current_track()
+        assert cur is not None
+        self.assertEqual(cur.id, before_ids[0])

@@ -2,14 +2,23 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from dataclasses import dataclass
+from pathlib import Path
 
 from PyQt6.QtGui import QColor, QFontDatabase, QPalette
+
+from cadence.library.metadata import artwork_paths
+from cadence.ui.artwork_colors import (
+    build_ambient_palette_tokens,
+    extract_palette_colors_from_image,
+    hex_to_rgba_css,
+)
 
 
 @dataclass(frozen=True, slots=True)
 class ThemePalette:
-    """Color tokens for a physical chassis finish."""
+    """Color tokens for a physical chassis finish or modern ambient surface."""
 
     name: str
     display_name: str
@@ -33,6 +42,16 @@ class ThemePalette:
     accent_text: str
     led_off: str
     danger: str
+    is_modern: bool = False
+    is_dynamic: bool = False
+    window_opacity: float = 1.0
+    radius_sm: int = 2
+    radius_md: int = 2
+    radius_lg: int = 2
+    ambient_bg_top: str = ""
+    ambient_bg_bottom: str = ""
+    ambient_glow_primary: str = ""
+    ambient_glow_secondary: str = ""
 
 
 CHARCOAL = ThemePalette(
@@ -85,10 +104,59 @@ ALUMINUM = ThemePalette(
     danger="#BD3B2D",
 )
 
+def _theme_from_tokens(tokens: dict[str, str]) -> ThemePalette:
+    return ThemePalette(
+        name="ambient",
+        display_name="Ambient Glass (Modern)",
+        is_modern=True,
+        is_dynamic=True,
+        window_opacity=0.95,
+        radius_sm=8,
+        radius_md=12,
+        radius_lg=16,
+        **tokens,
+    )
+
+
+AMBIENT_DEFAULT: ThemePalette = _theme_from_tokens(build_ambient_palette_tokens(None))
+
 THEMES: dict[str, ThemePalette] = {
     CHARCOAL.name: CHARCOAL,
     ALUMINUM.name: ALUMINUM,
+    AMBIENT_DEFAULT.name: AMBIENT_DEFAULT,
 }
+
+_AMBIENT_THEME_CACHE: OrderedDict[tuple[str, str], ThemePalette] = OrderedDict()
+_AMBIENT_CACHE_LIMIT = 128
+
+
+def clear_ambient_theme_cache() -> None:
+    """Clear cached artwork-derived ambient ThemePalette instances."""
+    _AMBIENT_THEME_CACHE.clear()
+
+
+def build_ambient_theme(
+    art_cache_dir: Path | None,
+    artwork_hash: str | None,
+) -> ThemePalette:
+    """Build (or return cached) modern Ambient Glass palette derived from album artwork."""
+    if art_cache_dir is None or not artwork_hash:
+        return AMBIENT_DEFAULT
+    cache_key = (str(art_cache_dir), artwork_hash)
+    cached = _AMBIENT_THEME_CACHE.get(cache_key)
+    if cached is not None:
+        _AMBIENT_THEME_CACHE.move_to_end(cache_key)
+        return cached
+    full_path, thumb_path = artwork_paths(art_cache_dir, artwork_hash)
+    chosen = thumb_path if thumb_path.exists() else full_path
+    scheme = extract_palette_colors_from_image(chosen) if chosen.exists() else None
+    if scheme is None:
+        return AMBIENT_DEFAULT
+    palette = _theme_from_tokens(build_ambient_palette_tokens(scheme))
+    _AMBIENT_THEME_CACHE[cache_key] = palette
+    if len(_AMBIENT_THEME_CACHE) > _AMBIENT_CACHE_LIMIT:
+        _AMBIENT_THEME_CACHE.popitem(last=False)
+    return palette
 
 
 def get_theme(name: str) -> ThemePalette:
@@ -154,8 +222,713 @@ def build_qt_palette(p: ThemePalette) -> QPalette:
     return pal
 
 
+def _build_modern_stylesheet(p: ThemePalette) -> str:
+    """Generate frosted translucent modern glass QSS adapted to artwork colors."""
+    sans = sans_font_family()
+    mono = mono_font_family()
+    r_sm = p.radius_sm
+    r_md = p.radius_md
+    r_lg = p.radius_lg
+    chrome_bg = hex_to_rgba_css(p.bg_recessed, 0.64)
+    topbar_bg = hex_to_rgba_css(p.bg_chassis, 0.56)
+    deck_bg = hex_to_rgba_css(p.bg_recessed, 0.72)
+    glass_surface = hex_to_rgba_css(p.bg_surface, 0.56)
+    glass_surface_strong = hex_to_rgba_css(p.bg_surface, 0.70)
+    glass_hover = hex_to_rgba_css(p.bg_hover, 0.68)
+    glass_active = hex_to_rgba_css(p.bg_active, 0.74)
+    glass_recessed = hex_to_rgba_css(p.bg_recessed, 0.52)
+    glass_menu = hex_to_rgba_css(p.bg_elevated, 0.90)
+    glass_border = "rgba(255, 255, 255, 0.09)"
+    glass_border_strong = "rgba(255, 255, 255, 0.16)"
+    accent_soft = hex_to_rgba_css(p.accent, 0.22)
+    accent_soft_hover = hex_to_rgba_css(p.accent, 0.30)
+    accent_border = hex_to_rgba_css(p.accent, 0.55)
+    row_alt = "rgba(255, 255, 255, 0.025)"
+    scroll_handle = "rgba(255, 255, 255, 0.18)"
+    scroll_handle_hover = "rgba(255, 255, 255, 0.32)"
+    return f"""
+* {{
+    font-family: "{sans}", sans-serif;
+    outline: 0;
+}}
+
+QMainWindow {{
+    background-color: {p.bg_chassis};
+    color: {p.text_primary};
+}}
+
+QDialog {{
+    background-color: {hex_to_rgba_css(p.bg_chassis, 0.94)};
+    color: {p.text_primary};
+}}
+
+QWidget#AmbientRoot, QStackedWidget, QWidget#StageCanvas {{
+    background-color: transparent;
+}}
+
+QWidget {{
+    color: {p.text_primary};
+    background-color: transparent;
+}}
+
+/* ── Translucent Structural Panels ── */
+#Sidebar {{
+    background-color: {chrome_bg};
+    border-right: 1px solid {glass_border};
+}}
+
+#TopBar {{
+    background-color: {topbar_bg};
+    border-bottom: 1px solid {glass_border};
+}}
+
+#TransportDeck {{
+    background-color: {deck_bg};
+    border-top: 1px solid {glass_border_strong};
+}}
+
+#QueuePanel {{
+    background-color: {chrome_bg};
+    border-left: 1px solid {glass_border};
+}}
+
+#UpdateBanner {{
+    background-color: {accent_soft};
+    border-bottom: 1px solid {accent_border};
+}}
+
+#CardFrame, #SettingsGroup, #TelemetryCell {{
+    background-color: {glass_surface};
+    border: 1px solid {glass_border};
+    border-radius: {r_md}px;
+}}
+
+#SettingsGroup QLabel, #TelemetryCell QLabel {{
+    border: none;
+    background-color: transparent;
+}}
+
+#AlbumCard {{
+    background-color: {glass_surface};
+    border: 1px solid {glass_border};
+    border-radius: {r_md}px;
+}}
+
+#AlbumCard:hover {{
+    background-color: {glass_hover};
+    border: 1px solid {accent_border};
+}}
+
+#RecessedPlate {{
+    background-color: {glass_recessed};
+    border: 1px solid {glass_border};
+    border-radius: {r_lg}px;
+}}
+
+#RecessedPlate QLabel {{
+    border: none;
+    background-color: transparent;
+}}
+
+/* ── Typography Roles ── */
+#BrandWordmark {{
+    font-family: "{sans}", sans-serif;
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: 2.5px;
+    color: {p.text_primary};
+}}
+
+#BrandModel {{
+    font-family: "{mono}", monospace;
+    font-size: 10px;
+    font-weight: 600;
+    color: {p.accent};
+    letter-spacing: 1px;
+}}
+
+#SectionLegend {{
+    font-family: "{mono}", monospace;
+    font-size: 10px;
+    font-weight: 600;
+    color: {p.text_secondary};
+    letter-spacing: 1.4px;
+}}
+
+#ViewTitle {{
+    font-size: 17px;
+    font-weight: 700;
+    color: {p.text_primary};
+    letter-spacing: 0.2px;
+}}
+
+#MonoReadout {{
+    font-family: "{mono}", monospace;
+    font-size: 11px;
+    color: {p.text_secondary};
+}}
+
+#MonoReadoutBright {{
+    font-family: "{mono}", monospace;
+    font-size: 11px;
+    font-weight: 600;
+    color: {p.text_primary};
+}}
+
+#MonoValueLarge {{
+    font-family: "{mono}", monospace;
+    font-size: 14px;
+    font-weight: 600;
+    color: {p.text_primary};
+}}
+
+#SecondaryText {{
+    color: {p.text_secondary};
+    font-size: 12px;
+}}
+
+#MutedText {{
+    color: {p.text_muted};
+    font-size: 11px;
+}}
+
+#UpdateLinkLabel {{
+    color: {p.accent};
+    font-family: "{mono}", monospace;
+    font-size: 11px;
+    font-weight: 600;
+}}
+
+#AlbumCardTitle {{
+    font-size: 12px;
+    font-weight: 600;
+    color: {p.text_primary};
+    border: none;
+    background-color: transparent;
+}}
+
+#AlbumCardArtist {{
+    font-size: 11px;
+    color: {p.text_secondary};
+    border: none;
+    background-color: transparent;
+}}
+
+#AlbumCardMeta {{
+    font-family: "{mono}", monospace;
+    font-size: 10px;
+    color: {p.text_muted};
+    border: none;
+    background-color: transparent;
+}}
+
+#AlbumCardCodec {{
+    font-family: "{mono}", monospace;
+    font-size: 9px;
+    font-weight: 600;
+    color: {p.text_muted};
+    border: none;
+    background-color: transparent;
+}}
+
+#AlbumCardCodec[hires="true"] {{
+    color: {p.accent};
+}}
+
+#StatusPill {{
+    font-family: "{mono}", monospace;
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 1px;
+    color: {p.text_secondary};
+    background-color: {glass_surface_strong};
+    border: 1px solid {glass_border_strong};
+    border-radius: 9px;
+    padding: 2px 9px;
+}}
+
+#StatusPill[state="playing"] {{
+    color: {p.accent};
+    background-color: {accent_soft};
+    border: 1px solid {accent_border};
+}}
+
+/* ── Navigation Buttons ── */
+QPushButton#NavButton {{
+    text-align: left;
+    padding: 8px 12px;
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: {r_sm}px;
+    color: {p.text_secondary};
+    font-size: 12px;
+    font-weight: 500;
+}}
+
+QPushButton#NavButton:hover {{
+    background-color: {glass_surface};
+    color: {p.text_primary};
+}}
+
+QPushButton#NavButton:checked {{
+    background-color: {accent_soft};
+    border: 1px solid {accent_border};
+    color: {p.text_primary};
+    font-weight: 600;
+}}
+
+QPushButton#UpdateNavBadge {{
+    background-color: {accent_soft};
+    border: 1px solid {accent_border};
+    border-radius: {r_sm}px;
+    color: {p.accent};
+    font-family: "{mono}", monospace;
+    font-size: 10px;
+    font-weight: 600;
+    padding: 7px 10px;
+    text-align: left;
+}}
+
+QPushButton#UpdateNavBadge:hover {{
+    background-color: {p.accent};
+    color: {p.accent_text};
+}}
+
+/* ── Buttons ── */
+QPushButton {{
+    background-color: {glass_surface};
+    border: 1px solid {glass_border_strong};
+    border-radius: {r_sm}px;
+    padding: 6px 14px;
+    color: {p.text_primary};
+    font-size: 12px;
+    font-weight: 500;
+}}
+
+QPushButton:hover {{
+    background-color: {glass_hover};
+    border-color: {accent_border};
+}}
+
+QPushButton:pressed {{
+    background-color: {glass_active};
+}}
+
+QPushButton:disabled {{
+    color: {p.text_muted};
+    border-color: {glass_border};
+    background-color: {glass_recessed};
+}}
+
+QPushButton#AccentButton {{
+    background-color: {p.accent};
+    border: 1px solid {p.accent};
+    border-radius: {r_sm}px;
+    color: {p.accent_text};
+    font-family: "{mono}", monospace;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.5px;
+    padding: 6px 16px;
+}}
+
+QPushButton#AccentButton:hover {{
+    background-color: {p.accent_hover};
+    border-color: {p.accent_hover};
+}}
+
+QPushButton#AccentButton:pressed {{
+    background-color: {p.accent_pressed};
+}}
+
+QPushButton#GhostButton {{
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: {r_sm}px;
+    padding: 4px 9px;
+    color: {p.text_secondary};
+    font-family: "{mono}", monospace;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.6px;
+}}
+
+QPushButton#GhostButton:hover {{
+    background-color: {glass_hover};
+    border: 1px solid {glass_border};
+    color: {p.text_primary};
+}}
+
+QPushButton#DangerButton {{
+    background-color: transparent;
+    border: 1px solid {glass_border_strong};
+    border-radius: {r_sm}px;
+    color: {p.danger};
+    font-family: "{mono}", monospace;
+    font-size: 10px;
+    font-weight: 600;
+    padding: 5px 12px;
+}}
+
+QPushButton#DangerButton:hover {{
+    border-color: {p.danger};
+    background-color: {hex_to_rgba_css(p.danger, 0.16)};
+}}
+
+QPushButton#EqPresetButton {{
+    background-color: {glass_recessed};
+    border: 1px solid {glass_border_strong};
+    border-radius: {r_sm}px;
+    padding: 5px 13px;
+    color: {p.text_secondary};
+    font-family: "{mono}", monospace;
+    font-size: 11px;
+    font-weight: 600;
+}}
+
+QPushButton#EqPresetButton:hover {{
+    background-color: {glass_hover};
+    border-color: {accent_border};
+    color: {p.text_primary};
+}}
+
+QPushButton#EqPresetButton:checked {{
+    background-color: {accent_soft};
+    border: 1px solid {p.accent};
+    color: {p.accent};
+}}
+
+QPushButton#EqPowerButton {{
+    background-color: {glass_recessed};
+    border: 1px solid {glass_border_strong};
+    border-radius: {r_sm}px;
+    padding: 5px 14px;
+    color: {p.text_muted};
+    font-family: "{mono}", monospace;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.8px;
+}}
+
+QPushButton#EqPowerButton:hover {{
+    background-color: {glass_hover};
+    color: {p.text_primary};
+}}
+
+QPushButton#EqPowerButton:checked {{
+    background-color: {p.accent};
+    border: 1px solid {p.accent};
+    color: {p.accent_text};
+}}
+
+/* ── Inputs ── */
+QLineEdit {{
+    background-color: {glass_recessed};
+    border: 1px solid {glass_border_strong};
+    border-radius: 10px;
+    padding: 5px 12px;
+    color: {p.text_primary};
+    font-size: 12px;
+    selection-background-color: {p.accent};
+    selection-color: {p.accent_text};
+}}
+
+QLineEdit:focus {{
+    background-color: {glass_surface_strong};
+    border: 1px solid {p.accent};
+}}
+
+QComboBox {{
+    background-color: {glass_recessed};
+    border: 1px solid {glass_border_strong};
+    border-radius: {r_sm}px;
+    padding: 5px 12px;
+    color: {p.text_primary};
+    font-size: 12px;
+    min-width: 160px;
+}}
+
+QComboBox:hover {{
+    border-color: {accent_border};
+}}
+
+QComboBox::drop-down {{
+    border: none;
+    width: 22px;
+}}
+
+QComboBox QAbstractItemView {{
+    background-color: {glass_menu};
+    border: 1px solid {glass_border_strong};
+    border-radius: {r_sm}px;
+    selection-background-color: {accent_soft_hover};
+    selection-color: {p.text_primary};
+}}
+
+QCheckBox {{
+    spacing: 8px;
+    font-size: 12px;
+    color: {p.text_primary};
+}}
+
+QCheckBox::indicator {{
+    width: 15px;
+    height: 15px;
+    border: 1px solid {glass_border_strong};
+    border-radius: 4px;
+    background-color: {glass_recessed};
+}}
+
+QCheckBox::indicator:checked {{
+    background-color: {p.accent};
+    border-color: {p.accent};
+}}
+
+/* ── Tables & Lists ── */
+QTableWidget, QListWidget {{
+    background-color: transparent;
+    alternate-background-color: {row_alt};
+    border: none;
+    gridline-color: {glass_border};
+    color: {p.text_primary};
+    font-size: 12px;
+    selection-background-color: {accent_soft};
+    selection-color: {p.text_primary};
+}}
+
+QTableWidget::item {{
+    padding: 4px 8px;
+    border-bottom: 1px solid {glass_border};
+}}
+
+QTableWidget::item:selected {{
+    background-color: {accent_soft};
+    color: {p.text_primary};
+    border-top: 1px solid {accent_border};
+    border-bottom: 1px solid {accent_border};
+}}
+
+QHeaderView::section {{
+    background-color: {glass_recessed};
+    color: {p.text_muted};
+    border: none;
+    border-bottom: 1px solid {glass_border_strong};
+    border-right: 1px solid {glass_border};
+    padding: 6px 10px;
+    font-family: "{mono}", monospace;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 1px;
+}}
+
+QHeaderView::section:hover {{
+    color: {p.text_primary};
+    background-color: {glass_surface};
+}}
+
+QListWidget#QueueList, QListWidget#SidebarList, QListWidget#FolderList {{
+    background-color: transparent;
+    border: none;
+}}
+
+QListWidget#SidebarList::item {{
+    padding: 6px 12px;
+    border-radius: {r_sm}px;
+    color: {p.text_secondary};
+    font-size: 12px;
+}}
+
+QListWidget#SidebarList::item:hover {{
+    background-color: {glass_surface};
+    color: {p.text_primary};
+}}
+
+QListWidget#SidebarList::item:selected {{
+    background-color: {accent_soft};
+    border: 1px solid {accent_border};
+    color: {p.text_primary};
+    font-weight: 600;
+}}
+
+QListWidget#QueueList::item {{
+    padding: 7px 10px;
+    border-bottom: 1px solid {glass_border};
+    color: {p.text_primary};
+}}
+
+QListWidget#QueueList::item:selected {{
+    background-color: {accent_soft};
+    color: {p.text_primary};
+}}
+
+QListWidget#FolderList {{
+    background-color: {glass_recessed};
+    border: 1px solid {glass_border};
+    border-radius: {r_sm}px;
+}}
+
+QListWidget#FolderList::item {{
+    padding: 6px 10px;
+    border-bottom: 1px solid {glass_border};
+    font-family: "{mono}", monospace;
+    font-size: 11px;
+}}
+
+QListWidget#ArtistList {{
+    background-color: {hex_to_rgba_css(p.bg_recessed, 0.42)};
+    border-right: 1px solid {glass_border};
+}}
+
+QListWidget#ArtistList::item {{
+    padding: 10px 12px;
+    border-bottom: 1px solid {glass_border};
+}}
+
+QListWidget#ArtistList::item:selected {{
+    background-color: {accent_soft};
+    border-left: 2px solid {p.accent};
+    color: {p.text_primary};
+}}
+
+/* ── Progress Bar ── */
+QProgressBar {{
+    background-color: {glass_recessed};
+    border: 1px solid {glass_border};
+    border-radius: 5px;
+    height: 10px;
+    text-align: center;
+    font-family: "{mono}", monospace;
+    font-size: 9px;
+    color: {p.text_primary};
+}}
+
+QProgressBar::chunk {{
+    background-color: {p.accent};
+    border-radius: 4px;
+}}
+
+/* ── Scroll Areas & Bars ── */
+QScrollArea {{
+    border: none;
+    background-color: transparent;
+}}
+
+QScrollArea > QWidget > QWidget {{
+    background-color: transparent;
+}}
+
+QScrollBar:vertical {{
+    background-color: transparent;
+    width: 7px;
+    margin: 2px;
+}}
+
+QScrollBar::handle:vertical {{
+    background-color: {scroll_handle};
+    border-radius: 3px;
+    min-height: 28px;
+}}
+
+QScrollBar::handle:vertical:hover {{
+    background-color: {scroll_handle_hover};
+}}
+
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
+    height: 0;
+    background: none;
+}}
+
+QScrollBar:horizontal {{
+    background-color: transparent;
+    height: 7px;
+    margin: 2px;
+}}
+
+QScrollBar::handle:horizontal {{
+    background-color: {scroll_handle};
+    border-radius: 3px;
+    min-width: 28px;
+}}
+
+QScrollBar::handle:horizontal:hover {{
+    background-color: {scroll_handle_hover};
+}}
+
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal,
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{
+    width: 0;
+    background: none;
+}}
+
+/* ── Menus & Text Edits ── */
+QMenu {{
+    background-color: {glass_menu};
+    border: 1px solid {glass_border_strong};
+    border-radius: {r_sm}px;
+    padding: 5px 4px;
+}}
+
+QMenu::item {{
+    padding: 6px 18px;
+    border-radius: 5px;
+    font-size: 12px;
+    color: {p.text_primary};
+}}
+
+QMenu::item:selected {{
+    background-color: {p.accent};
+    color: {p.accent_text};
+}}
+
+QMenu::separator {{
+    height: 1px;
+    background-color: {glass_border};
+    margin: 4px 8px;
+}}
+
+QTextEdit, QPlainTextEdit {{
+    background-color: {glass_recessed};
+    border: 1px solid {glass_border};
+    border-radius: {r_sm}px;
+    padding: 8px;
+    font-family: "{mono}", monospace;
+    font-size: 11px;
+    color: {p.text_primary};
+}}
+
+QSplitter::handle {{
+    background-color: {glass_border};
+}}
+
+QToolTip {{
+    background-color: {glass_menu};
+    color: {p.text_primary};
+    border: 1px solid {glass_border_strong};
+    border-radius: 6px;
+    padding: 4px 8px;
+    font-family: "{mono}", monospace;
+    font-size: 10px;
+}}
+
+QFrame#HairlineH {{
+    background-color: {glass_border};
+    max-height: 1px;
+    min-height: 1px;
+}}
+
+QFrame#HairlineV {{
+    background-color: {glass_border};
+    max-width: 1px;
+    min-width: 1px;
+}}
+"""
+
+
 def build_stylesheet(p: ThemePalette) -> str:
-    """Generate strict flat industrial QSS with 1px borders and zero neon/blur."""
+    """Generate strict flat industrial QSS for retro themes or glass QSS for modern."""
+    if p.is_modern:
+        return _build_modern_stylesheet(p)
     sans = sans_font_family()
     mono = mono_font_family()
     return f"""
@@ -304,6 +1077,60 @@ QWidget {{
     font-family: "{mono}", monospace;
     font-size: 11px;
     font-weight: 600;
+}}
+
+#AlbumCardTitle {{
+    font-size: 12px;
+    font-weight: 600;
+    color: {p.text_primary};
+    border: none;
+    background-color: transparent;
+}}
+
+#AlbumCardArtist {{
+    font-size: 11px;
+    color: {p.text_secondary};
+    border: none;
+    background-color: transparent;
+}}
+
+#AlbumCardMeta {{
+    font-family: "{mono}", monospace;
+    font-size: 10px;
+    color: {p.text_muted};
+    border: none;
+    background-color: transparent;
+}}
+
+#AlbumCardCodec {{
+    font-family: "{mono}", monospace;
+    font-size: 9px;
+    font-weight: 600;
+    color: {p.text_muted};
+    border: none;
+    background-color: transparent;
+}}
+
+#AlbumCardCodec[hires="true"] {{
+    color: {p.accent};
+}}
+
+#StatusPill {{
+    font-family: "{mono}", monospace;
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 1px;
+    color: {p.text_secondary};
+    background-color: {p.bg_recessed};
+    border: 1px solid {p.border_strong};
+    border-radius: 2px;
+    padding: 2px 8px;
+}}
+
+#StatusPill[state="playing"] {{
+    color: {p.accent};
+    background-color: {p.accent_tint};
+    border: 1px solid {p.accent};
 }}
 
 /* ── Navigation Buttons ── */

@@ -21,6 +21,7 @@ from PyQt6.QtWidgets import (
 )
 
 from cadence import __version__
+from cadence.config import get_default_github_repo
 from cadence.core.models import ScanProgress, ScanResult, UpdateCheckResult
 from cadence.library.database import LibraryDatabase
 
@@ -74,7 +75,9 @@ class SettingsView(QWidget):
 
         # ── 1. Music Library Folders ─────────────────────────────────────────
         lib_box, lib_l = _make_group("MUSIC LIBRARY FOLDERS")
-        desc = QLabel("Watched directories are scanned recursively for FLAC, WAV, ALAC, MP3, and OGG files.")
+        desc = QLabel(
+            "Watched directories are scanned recursively for FLAC, WAV, ALAC, MP3, OGG, and Opus files."
+        )
         desc.setObjectName("SecondaryText")
         lib_l.addWidget(desc)
 
@@ -147,15 +150,21 @@ class SettingsView(QWidget):
         self._cmb_theme = QComboBox()
         self._cmb_theme.addItem("Anodized Charcoal (Dark)", "charcoal")
         self._cmb_theme.addItem("Brushed Aluminum (Light)", "aluminum")
-        cur_theme = db.get_setting("theme", "charcoal")
-        self._cmb_theme.setCurrentIndex(1 if cur_theme == "aluminum" else 0)
-        self._cmb_theme.currentIndexChanged.connect(
-            lambda _i: self.theme_changed.emit(str(self._cmb_theme.currentData()))
-        )
+        self._cmb_theme.addItem("Ambient Glass (Modern • Artwork)", "ambient")
+        cur_theme = db.get_setting("theme", "charcoal").lower()
+        found_idx = self._cmb_theme.findData(cur_theme)
+        self._cmb_theme.setCurrentIndex(found_idx if found_idx >= 0 else 0)
+        self._cmb_theme.currentIndexChanged.connect(self._on_theme_combo_changed)
         thm_row.addWidget(thm_lbl)
         thm_row.addWidget(self._cmb_theme)
         thm_row.addStretch(1)
         thm_l.addLayout(thm_row)
+
+        self._theme_hint = QLabel("")
+        self._theme_hint.setObjectName("MutedText")
+        self._theme_hint.setWordWrap(True)
+        thm_l.addWidget(self._theme_hint)
+        self._refresh_theme_hint(str(self._cmb_theme.currentData()))
         col.addWidget(thm_box)
 
         # ── 4. GitHub Auto-Updater ───────────────────────────────────────────
@@ -168,7 +177,7 @@ class SettingsView(QWidget):
         repo_lbl = QLabel("Repository:")
         repo_lbl.setObjectName("SecondaryText")
         repo_lbl.setFixedWidth(84)
-        self._repo_input = QLineEdit(db.get_setting("github_repo", "Tuborg5/Cadence"))
+        self._repo_input = QLineEdit(db.get_setting("github_repo", get_default_github_repo()))
         self._repo_input.setPlaceholderText("owner/repository")
         self._repo_input.editingFinished.connect(
             lambda: self.github_repo_changed.emit(self._repo_input.text().strip())
@@ -206,6 +215,21 @@ class SettingsView(QWidget):
         outer.addWidget(scroll)
 
         self.refresh_folders()
+
+    def _on_theme_combo_changed(self, _idx: int) -> None:
+        theme_key = str(self._cmb_theme.currentData())
+        self._refresh_theme_hint(theme_key)
+        self.theme_changed.emit(theme_key)
+
+    def _refresh_theme_hint(self, theme_key: str) -> None:
+        if theme_key == "ambient":
+            self._theme_hint.setText(
+                "Modern frosted glass finish with slight window transparency and colors dynamically adapted to the active album cover."
+            )
+        elif theme_key == "aluminum":
+            self._theme_hint.setText("Original retro-DAP light finish inspired by brushed aluminum hardware.")
+        else:
+            self._theme_hint.setText("Original retro-DAP dark finish inspired by anodized charcoal hardware.")
 
     def refresh_folders(self) -> None:
         self._folder_list.clear()

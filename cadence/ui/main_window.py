@@ -5,9 +5,21 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QThread, QTimer
-from PyQt6.QtGui import QCloseEvent, QFont, QKeySequence, QMouseEvent, QShortcut
+from PyQt6.QtCore import QPointF, QRectF, Qt, QThread, QTimer
+from PyQt6.QtGui import (
+    QCloseEvent,
+    QColor,
+    QFont,
+    QKeySequence,
+    QLinearGradient,
+    QMouseEvent,
+    QPainter,
+    QRadialGradient,
+    QResizeEvent,
+    QShortcut,
+)
 from PyQt6.QtWidgets import (
+    QAbstractSpinBox,
     QApplication,
     QButtonGroup,
     QFrame,
@@ -19,8 +31,10 @@ from PyQt6.QtWidgets import (
     QListWidgetItem,
     QMainWindow,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QStackedWidget,
+    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -40,7 +54,14 @@ from cadence.core.models import (
 from cadence.library.database import LibraryDatabase
 from cadence.library.scanner import ScanWorker
 from cadence.ui.icons import render_icon
-from cadence.ui.theme import ThemePalette, build_qt_palette, build_stylesheet, get_theme, mono_font_family
+from cadence.ui.theme import (
+    ThemePalette,
+    build_ambient_theme,
+    build_qt_palette,
+    build_stylesheet,
+    get_theme,
+    mono_font_family,
+)
 from cadence.ui.views.albums_view import AlbumsView
 from cadence.ui.views.artists_view import ArtistsView
 from cadence.ui.views.equalizer_view import EqualizerView
@@ -49,7 +70,7 @@ from cadence.ui.views.now_playing_view import NowPlayingView
 from cadence.ui.views.playlist_view import PlaylistView
 from cadence.ui.views.queue_panel import QueuePanel
 from cadence.ui.views.settings_view import SettingsView
-from cadence.ui.widgets.album_art import AlbumArtFrame
+from cadence.ui.widgets.album_art import AlbumArtFrame, load_ambient_backdrop_pixmap
 from cadence.ui.widgets.seek_bar import PrecisionSeekBar
 from cadence.ui.widgets.spec_badge import SpecBadge
 from cadence.ui.widgets.transport_button import TransportButton
@@ -59,6 +80,106 @@ from cadence.updater.github_updater import GitHubUpdater
 from cadence.updater.worker import UpdateCheckWorker
 
 logger = logging.getLogger(__name__)
+
+
+class _ElidedLabel(QLabel):
+    """QLabel that gracefully elides long text on resize and exposes full text via tooltip."""
+
+    def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(text, parent)
+        self._full_text = text
+
+    def set_full_text(self, text: str) -> None:
+        self._full_text = text
+        self._apply_elide()
+
+    def resizeEvent(self, event: QResizeEvent | None) -> None:
+        super().resizeEvent(event)
+        self._apply_elide()
+
+    def _apply_elide(self) -> None:
+        avail = max(40, self.width() - 2)
+        elided = self.fontMetrics().elidedText(self._full_text, Qt.TextElideMode.ElideRight, avail)
+        super().setText(elided)
+        self.setToolTip(self._full_text if elided != self._full_text else "")
+
+
+class _AmbientCanvas(QWidget):
+    """Root canvas painting solid chassis for retro themes or artwork glow for Ambient Glass."""
+
+    def __init__(self, palette: ThemePalette, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("AmbientRoot")
+        self._palette = palette
+        self._backdrop_hash: str | None = None
+        self._backdrop_pm = None
+
+    def set_backdrop(
+        self,
+        palette: ThemePalette,
+        art_cache_dir: Path,
+        art_hash: str | None,
+    ) -> None:
+        self._palette = palette
+        if not palette.is_modern:
+            self._backdrop_hash = None
+            self._backdrop_pm = None
+        elif art_hash != self._backdrop_hash:
+            self._backdrop_hash = art_hash
+            self._backdrop_pm = load_ambient_backdrop_pixmap(art_cache_dir, art_hash) if art_hash else None
+        self.update()
+
+    def paintEvent(self, _event: object) -> None:
+        painter = QPainter(self)
+        p = self._palette
+        w = float(self.width())
+        h = float(self.height())
+        if not p.is_modern:
+            painter.fillRect(QRectF(0.0, 0.0, w, h), QColor(p.bg_chassis))
+            painter.end()
+            return
+
+        grad = QLinearGradient(0.0, 0.0, 0.0, h)
+        grad.setColorAt(0.0, QColor(p.ambient_bg_top or p.bg_chassis))
+        grad.setColorAt(1.0, QColor(p.ambient_bg_bottom or p.bg_recessed))
+        painter.fillRect(QRectF(0.0, 0.0, w, h), grad)
+
+        if self._backdrop_pm is not None and not self._backdrop_pm.isNull():
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+            painter.setOpacity(0.14)
+            pm = self._backdrop_pm
+            pm_w = float(pm.width())
+            pm_h = float(pm.height())
+            if pm_w > 0 and pm_h > 0:
+                scale = max(w / pm_w, h / pm_h)
+                draw_w = pm_w * scale
+                draw_h = pm_h * scale
+                dx = (w - draw_w) / 2.0
+                dy = (h - draw_h) / 2.0
+                painter.drawPixmap(QRectF(dx, dy, draw_w, draw_h).toRect(), pm)
+            painter.restore()
+
+        radius_main = max(w, h) * 0.72
+        glow1 = QRadialGradient(QPointF(w * 0.14, h * 0.16), radius_main)
+        g1 = QColor(p.ambient_glow_primary or p.accent)
+        g1.setAlpha(72)
+        g1_end = QColor(g1)
+        g1_end.setAlpha(0)
+        glow1.setColorAt(0.0, g1)
+        glow1.setColorAt(1.0, g1_end)
+        painter.fillRect(QRectF(0.0, 0.0, w, h), glow1)
+
+        radius_sec = max(w, h) * 0.65
+        glow2 = QRadialGradient(QPointF(w * 0.88, h * 0.84), radius_sec)
+        g2 = QColor(p.ambient_glow_secondary or p.bg_elevated)
+        g2.setAlpha(68)
+        g2_end = QColor(g2)
+        g2_end.setAlpha(0)
+        glow2.setColorAt(0.0, g2)
+        glow2.setColorAt(1.0, g2_end)
+        painter.fillRect(QRectF(0.0, 0.0, w, h), glow2)
+        painter.end()
 
 
 class _ClickableTimeLabel(QLabel):
@@ -109,7 +230,15 @@ class MainWindow(QMainWindow):
         self._paths = paths
         self._db = db
         self._controller = controller
-        self._palette: ThemePalette = get_theme(db.get_setting("theme", "charcoal"))
+        stored_theme = db.get_setting("theme", "charcoal").lower()
+        self._theme_mode: str = stored_theme if stored_theme in ("charcoal", "aluminum", "ambient") else "charcoal"
+        self._ambient_art_hash: str | None = None
+        initial_track = controller.current_track
+        if self._theme_mode == "ambient":
+            self._ambient_art_hash = initial_track.artwork_hash if initial_track else None
+            self._palette: ThemePalette = build_ambient_theme(paths.art_cache_dir, self._ambient_art_hash)
+        else:
+            self._palette = get_theme(self._theme_mode)
 
         repo_slug = db.get_setting("github_repo", get_default_github_repo())
         self._updater = GitHubUpdater(__version__, repo_slug)
@@ -118,6 +247,16 @@ class MainWindow(QMainWindow):
         self._update_worker: UpdateCheckWorker | None = None
         self._active_workers: set[QThread] = set()
 
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(120)
+        self._search_timer.timeout.connect(self._flush_pending_search)
+        self._pending_search_text: str | None = None
+        self._last_edited_text: str | None = None
+        self._applied_search: str = ""
+        self._dirty_search_views: set[str] = set()
+        self._is_scrubbing: bool = False
+
         self.setWindowTitle(f"{APP_NAME}  {APP_MODEL}")
         self.resize(1220, 760)
         self.setMinimumSize(980, 620)
@@ -125,7 +264,7 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._connect_signals()
         self._setup_shortcuts()
-        self.apply_theme(self._palette.name, persist=False)
+        self.apply_theme(self._theme_mode, persist=False)
 
         self._refresh_all_views()
         self._refresh_playlists_sidebar()
@@ -137,10 +276,9 @@ class MainWindow(QMainWindow):
     # ── UI Construction ──────────────────────────────────────────────────────
 
     def _build_ui(self) -> None:
-        central = QWidget(self)
-        central.setObjectName("StageCanvas")
-        self.setCentralWidget(central)
-        root_col = QVBoxLayout(central)
+        self._ambient_canvas = _AmbientCanvas(self._palette, self)
+        self.setCentralWidget(self._ambient_canvas)
+        root_col = QVBoxLayout(self._ambient_canvas)
         root_col.setContentsMargins(0, 0, 0, 0)
         root_col.setSpacing(0)
 
@@ -254,6 +392,7 @@ class MainWindow(QMainWindow):
         self._search_input.setPlaceholderText("Filter tracks, albums, artists, codec…  (Ctrl+F)")
         self._search_input.setClearButtonEnabled(True)
         self._search_input.setFixedWidth(290)
+        self._search_input.textEdited.connect(self._on_search_edited)
         self._search_input.textChanged.connect(self._on_search_changed)
 
         tl.addWidget(self._view_title)
@@ -316,10 +455,10 @@ class MainWindow(QMainWindow):
         meta_v = QVBoxLayout()
         meta_v.setSpacing(2)
         meta_v.setAlignment(Qt.AlignmentFlag.AlignVCenter)
-        self._deck_title = QLabel("No track loaded")
+        self._deck_title = _ElidedLabel("No track loaded")
         self._deck_title.setStyleSheet("font-size: 13px; font-weight: 600;")
         self._deck_title.setFixedWidth(186)
-        self._deck_artist = QLabel("CADENCE DAP-01")
+        self._deck_artist = _ElidedLabel("CADENCE DAP-01")
         self._deck_artist.setObjectName("SecondaryText")
         self._deck_artist.setFixedWidth(186)
         meta_v.addWidget(self._deck_title)
@@ -337,9 +476,9 @@ class MainWindow(QMainWindow):
         btn_row.setSpacing(6)
         btn_row.addStretch(1)
         self._btn_shuffle = TransportButton("shuffle", size=28, led=True, palette=self._palette, tooltip="Shuffle (S)")
-        self._btn_prev = TransportButton("prev", size=30, palette=self._palette, tooltip="Previous (P / ←)")
+        self._btn_prev = TransportButton("prev", size=30, palette=self._palette, tooltip="Previous (Ctrl+Left)")
         self._btn_play = TransportButton("play", size=32, primary=True, palette=self._palette, tooltip="Play / Pause (Space)")
-        self._btn_next = TransportButton("next", size=30, palette=self._palette, tooltip="Next (N / →)")
+        self._btn_next = TransportButton("next", size=30, palette=self._palette, tooltip="Next (Ctrl+Right)")
         self._btn_repeat = TransportButton("repeat", size=28, led=True, palette=self._palette, tooltip="Repeat Off / All / One (R)")
         btn_row.addWidget(self._btn_shuffle)
         btn_row.addWidget(self._btn_prev)
@@ -411,7 +550,10 @@ class MainWindow(QMainWindow):
         self._btn_shuffle.clicked.connect(c.toggle_shuffle)
         self._btn_repeat.clicked.connect(c.cycle_repeat)
         self._seek_bar.seek_requested.connect(c.seek)
-        self._vol_fader.volume_changed.connect(c.set_volume)
+        self._seek_bar.preview_changed.connect(self._on_seek_preview)
+        self._seek_bar.preview_ended.connect(self._on_seek_preview_ended)
+        self._vol_fader.volume_changed.connect(lambda v: c.set_volume(v, persist=False))
+        self._vol_fader.volume_committed.connect(lambda v: c.set_volume(v, persist=True))
         self._vol_fader.mute_toggled.connect(c.toggle_mute)
         self._btn_eq.clicked.connect(self.toggle_equalizer_view)
         self._btn_queue.clicked.connect(self.toggle_queue_panel)
@@ -422,9 +564,17 @@ class MainWindow(QMainWindow):
         self.library_view.enqueue_end_requested.connect(c.enqueue_end)
         self.library_view.add_to_playlist_requested.connect(self._add_to_playlist)
         self.library_view.open_settings_requested.connect(lambda: self.navigate_to("settings"))
+        self.library_view.clear_search_requested.connect(self._search_input.clear)
 
         self.albums_view.play_requested.connect(lambda trks, i, sh: c.play_tracks(trks, i, shuffle=sh))
+        self.albums_view.enqueue_next_requested.connect(c.enqueue_next)
+        self.albums_view.enqueue_end_requested.connect(c.enqueue_end)
+        self.albums_view.add_to_playlist_requested.connect(self._add_to_playlist)
+
         self.artists_view.play_requested.connect(lambda trks, i, sh: c.play_tracks(trks, i, shuffle=sh))
+        self.artists_view.enqueue_next_requested.connect(c.enqueue_next)
+        self.artists_view.enqueue_end_requested.connect(c.enqueue_end)
+        self.artists_view.add_to_playlist_requested.connect(self._add_to_playlist)
         self.now_playing_view.queue_track_activated.connect(c.play_queue_index)
         self.now_playing_view.queue_remove_requested.connect(c.remove_from_queue)
         self.now_playing_view.queue_clear_requested.connect(c.clear_queue)
@@ -447,32 +597,63 @@ class MainWindow(QMainWindow):
             lambda on: self._db.set_setting("check_updates_on_startup", "1" if on else "0")
         )
 
+    def _is_text_input_focused(self) -> bool:
+        focus = QApplication.focusWidget()
+        return isinstance(focus, (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox))
+
     def _setup_shortcuts(self) -> None:
         QShortcut(QKeySequence(Qt.Key.Key_Space), self).activated.connect(
-            lambda: None if self._search_input.hasFocus() else self._controller.toggle_play_pause()
+            lambda: None if self._is_text_input_focused() else self._controller.toggle_play_pause()
         )
         QShortcut(QKeySequence("Ctrl+F"), self).activated.connect(self._focus_search)
+        QShortcut(QKeySequence(Qt.Key.Key_Escape), self).activated.connect(self._on_escape_pressed)
         QShortcut(QKeySequence("Q"), self).activated.connect(
-            lambda: None if self._search_input.hasFocus() else self.toggle_queue_panel()
+            lambda: None if self._is_text_input_focused() else self.toggle_queue_panel()
         )
         QShortcut(QKeySequence("E"), self).activated.connect(
-            lambda: None if self._search_input.hasFocus() else self.toggle_equalizer_view()
+            lambda: None if self._is_text_input_focused() else self.toggle_equalizer_view()
         )
         QShortcut(QKeySequence("M"), self).activated.connect(
-            lambda: None if self._search_input.hasFocus() else self._controller.toggle_mute()
+            lambda: None if self._is_text_input_focused() else self._controller.toggle_mute()
         )
         QShortcut(QKeySequence("S"), self).activated.connect(
-            lambda: None if self._search_input.hasFocus() else self._controller.toggle_shuffle()
+            lambda: None if self._is_text_input_focused() else self._controller.toggle_shuffle()
         )
         QShortcut(QKeySequence("R"), self).activated.connect(
-            lambda: None if self._search_input.hasFocus() else self._controller.cycle_repeat()
+            lambda: None if self._is_text_input_focused() else self._controller.cycle_repeat()
         )
         QShortcut(QKeySequence("Ctrl+Right"), self).activated.connect(self._controller.next_track)
         QShortcut(QKeySequence("Ctrl+Left"), self).activated.connect(self._controller.previous_track)
+        QShortcut(QKeySequence("Ctrl+Up"), self).activated.connect(
+            lambda: self._controller.set_volume(self._controller.volume + 5, persist=True)
+        )
+        QShortcut(QKeySequence("Ctrl+Down"), self).activated.connect(
+            lambda: self._controller.set_volume(self._controller.volume - 5, persist=True)
+        )
+
+    def _on_escape_pressed(self) -> None:
+        if self._search_input.hasFocus():
+            if self._search_input.text():
+                self._search_input.clear()
+            else:
+                self._search_input.clearFocus()
 
     def _focus_search(self) -> None:
         self._search_input.setFocus()
         self._search_input.selectAll()
+
+    def _on_seek_preview(self, pos_sec: float) -> None:
+        self._is_scrubbing = True
+        dur = self._controller.duration
+        self._time_elapsed.setText(format_duration(pos_sec))
+        self._time_total.update_time(pos_sec, dur)
+
+    def _on_seek_preview_ended(self) -> None:
+        self._is_scrubbing = False
+        pos = self._controller.position
+        dur = self._controller.duration
+        self._time_elapsed.setText(format_duration(pos))
+        self._time_total.update_time(pos, dur)
 
     # ── Navigation & Theme ───────────────────────────────────────────────────
 
@@ -496,14 +677,37 @@ class MainWindow(QMainWindow):
         }
         self._view_title.setText(titles.get(key, key.upper()))
         self._search_input.setVisible(key in ("library", "albums", "artists"))
+        if key in self._dirty_search_views:
+            self._dirty_search_views.discard(key)
+            if key == "library":
+                self.library_view.set_search(self._applied_search)
+            elif key == "albums":
+                self.albums_view.set_search(self._applied_search)
+            elif key == "artists":
+                self.artists_view.set_search(self._applied_search)
         self._update_top_count(key)
         self._refresh_nav_icons()
 
     def apply_theme(self, name: str, persist: bool = True) -> None:
-        p = get_theme(name)
+        mode = name.lower()
+        if mode not in ("charcoal", "aluminum", "ambient"):
+            mode = "charcoal"
+        self._theme_mode = mode
+        cur_track = self._controller.current_track
+        art_hash = cur_track.artwork_hash if cur_track else None
+        if mode == "ambient":
+            self._ambient_art_hash = art_hash
+            p = build_ambient_theme(self._paths.art_cache_dir, art_hash)
+        else:
+            self._ambient_art_hash = None
+            p = get_theme(mode)
         self._palette = p
         if persist:
-            self._db.set_setting("theme", p.name)
+            self._db.set_setting("theme", mode)
+
+        self.setWindowOpacity(p.window_opacity)
+        self._ambient_canvas.set_backdrop(p, self._paths.art_cache_dir, art_hash if p.is_modern else None)
+
         app = QApplication.instance()
         if isinstance(app, QApplication):
             app.setPalette(build_qt_palette(p))
@@ -534,6 +738,7 @@ class MainWindow(QMainWindow):
         self.equalizer_view.set_palette(p)
         self.playlist_view.set_palette(p)
         self.queue_panel.set_palette(p)
+        self._refresh_playlists_sidebar()
         self._refresh_nav_icons()
 
     def _refresh_nav_icons(self) -> None:
@@ -567,28 +772,79 @@ class MainWindow(QMainWindow):
         self.playlist_view.refresh()
         self._update_top_count()
 
+    def _active_view_key(self) -> str:
+        idx = self._stack.currentIndex()
+        for key, view_idx in self._view_indices.items():
+            if view_idx == idx:
+                return key
+        return "library"
+
     def _update_top_count(self, key: str | None = None) -> None:
         stats = self._db.get_library_stats()
-        active_idx = self._stack.currentIndex()
-        if key == "albums" or (key is None and active_idx == self._view_indices["albums"]):
-            self._view_count.setText(f"{stats.album_count} ALBUMS")
-        elif key == "artists" or (key is None and active_idx == self._view_indices["artists"]):
-            self._view_count.setText(f"{stats.artist_count} ARTISTS")
-        elif key == "equalizer" or (key is None and active_idx == self._view_indices["equalizer"]):
+        resolved_key = key or self._active_view_key()
+        has_search = bool(self._applied_search.strip())
+        if resolved_key == "albums":
+            if has_search:
+                shown = len(self.albums_view._albums)
+                self._view_count.setText(f"{shown} / {stats.album_count} ALBUMS")
+            else:
+                self._view_count.setText(f"{stats.album_count} ALBUMS")
+        elif resolved_key == "artists":
+            if has_search:
+                shown = len(self.artists_view._artists)
+                self._view_count.setText(f"{shown} / {stats.artist_count} ARTISTS")
+            else:
+                self._view_count.setText(f"{stats.artist_count} ARTISTS")
+        elif resolved_key == "equalizer":
             if not self._controller.eq_enabled:
                 self._view_count.setText("10-BAND  •  BYPASSED")
             else:
                 self._view_count.setText(f"10-BAND  •  {self._controller.eq_preset.upper()}")
-        elif key in ("settings", "now_playing", "playlist"):
+        elif resolved_key in ("settings", "now_playing", "playlist"):
             self._view_count.setText("")
         else:
-            hires = f"  •  {stats.hires_count} HI-RES" if stats.hires_count else ""
-            self._view_count.setText(f"{stats.track_count} TRACKS{hires}")
+            if has_search:
+                shown = len(self.library_view.current_tracks())
+                self._view_count.setText(f"{shown} / {stats.track_count} TRACKS")
+            else:
+                hires = f"  •  {stats.hires_count} HI-RES" if stats.hires_count else ""
+                self._view_count.setText(f"{stats.track_count} TRACKS{hires}")
+
+    def _on_search_edited(self, text: str) -> None:
+        self._last_edited_text = text
+        self._pending_search_text = text
+        self._search_timer.start()
 
     def _on_search_changed(self, text: str) -> None:
-        self.library_view.set_search(text)
-        self.albums_view.set_search(text)
-        self.artists_view.set_search(text)
+        # User typing is debounced via textEdited; programmatic setText() and Clear apply immediately.
+        if text == self._last_edited_text:
+            self._last_edited_text = None
+            return
+        self._search_timer.stop()
+        self._pending_search_text = None
+        self._apply_search(text)
+
+    def _flush_pending_search(self) -> None:
+        if self._pending_search_text is None:
+            return
+        text = self._pending_search_text
+        self._pending_search_text = None
+        self._apply_search(text)
+
+    def _apply_search(self, text: str) -> None:
+        self._applied_search = text
+        active_key = self._active_view_key()
+        searchable = ("library", "albums", "artists")
+        if active_key == "library":
+            self.library_view.set_search(text)
+        elif active_key == "albums":
+            self.albums_view.set_search(text)
+        elif active_key == "artists":
+            self.artists_view.set_search(text)
+        else:
+            self.library_view.set_search(text)
+        self._dirty_search_views = {k for k in searchable if k != active_key and not (active_key not in searchable and k == "library")}
+        self._update_top_count(active_key)
 
     def _refresh_playlists_sidebar(self) -> None:
         self._pl_sidebar_list.clear()
@@ -684,23 +940,29 @@ class MainWindow(QMainWindow):
         )
 
     def _on_track_changed(self, track: Track | None) -> None:
-        self._deck_art.set_artwork(track.artwork_hash if track else None)
+        art_hash = track.artwork_hash if track else None
+        if self._theme_mode == "ambient" and art_hash != self._ambient_art_hash:
+            self.apply_theme("ambient", persist=False)
+
+        self._deck_art.set_artwork(art_hash)
         self._deck_spec.set_track(track)
         self.library_view.set_active_track(track)
         self.now_playing_view.set_track(track)
+        self.now_playing_view.set_playback_state(
+            self._controller.state,
+            self._controller.get_output_specs(),
+        )
         self._sync_now_playing_queue()
 
         if track is None:
-            self._deck_title.setText("No track loaded")
-            self._deck_artist.setText(f"{APP_NAME} {APP_MODEL}")
+            self._deck_title.set_full_text("No track loaded")
+            self._deck_artist.set_full_text(f"{APP_NAME} {APP_MODEL}")
             self._time_elapsed.setText("00:00")
             self._time_total.update_time(0.0, 0.0)
             self._seek_bar.set_progress(0.0, 0.0)
         else:
-            fm = self._deck_title.fontMetrics()
-            self._deck_title.setText(fm.elidedText(track.title, Qt.TextElideMode.ElideRight, 184))
-            fm_a = self._deck_artist.fontMetrics()
-            self._deck_artist.setText(fm_a.elidedText(track.artist, Qt.TextElideMode.ElideRight, 184))
+            self._deck_title.set_full_text(track.title)
+            self._deck_artist.set_full_text(track.artist)
             self._time_total.update_time(0.0, track.duration)
             self._seek_bar.set_progress(0.0, track.duration)
 
@@ -710,10 +972,15 @@ class MainWindow(QMainWindow):
     def _on_state_changed(self, state: PlaybackState) -> None:
         icon_name = "pause" if state == PlaybackState.PLAYING else "play"
         self._btn_play.set_icon_name(icon_name)
+        self.now_playing_view.set_playback_state(
+            state,
+            self._controller.get_output_specs(),
+        )
 
     def _on_position_changed(self, pos: float, dur: float) -> None:
-        self._time_elapsed.setText(format_duration(pos))
-        self._time_total.update_time(pos, dur)
+        if not self._is_scrubbing:
+            self._time_elapsed.setText(format_duration(pos))
+            self._time_total.update_time(pos, dur)
         self._seek_bar.set_progress(pos, dur)
 
     def _on_queue_changed(self) -> None:

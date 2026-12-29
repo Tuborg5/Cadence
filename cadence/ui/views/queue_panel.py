@@ -11,13 +11,14 @@ from PyQt6.QtWidgets import (
     QLabel,
     QListWidget,
     QListWidgetItem,
+    QMessageBox,
     QPushButton,
     QVBoxLayout,
     QWidget,
 )
 
 from cadence.core.controller import PlaybackController
-from cadence.core.models import format_duration
+from cadence.core.models import RepeatMode, format_duration
 from cadence.library.database import LibraryDatabase
 from cadence.ui.icons import render_icon
 from cadence.ui.theme import CHARCOAL, ThemePalette, mono_font_family
@@ -60,18 +61,18 @@ class QueuePanel(QFrame):
         hl.addWidget(self._count_label)
         hl.addStretch(1)
 
-        btn_save = QPushButton("SAVE")
-        btn_save.setObjectName("GhostButton")
-        btn_save.setToolTip("Save queue as playlist")
-        btn_save.clicked.connect(self._save_as_playlist)
+        self._btn_save = QPushButton("SAVE")
+        self._btn_save.setObjectName("GhostButton")
+        self._btn_save.setToolTip("Save queue as playlist")
+        self._btn_save.clicked.connect(self._save_as_playlist)
 
-        btn_clear = QPushButton("CLEAR")
-        btn_clear.setObjectName("GhostButton")
-        btn_clear.setToolTip("Clear playback queue")
-        btn_clear.clicked.connect(self._controller.clear_queue)
+        self._btn_clear = QPushButton("CLEAR")
+        self._btn_clear.setObjectName("GhostButton")
+        self._btn_clear.setToolTip("Clear playback queue")
+        self._btn_clear.clicked.connect(self._controller.clear_queue)
 
-        hl.addWidget(btn_save)
-        hl.addWidget(btn_clear)
+        hl.addWidget(self._btn_save)
+        hl.addWidget(self._btn_clear)
         layout.addWidget(hdr)
 
         line = QFrame()
@@ -132,9 +133,8 @@ class QueuePanel(QFrame):
 
         self._list = QListWidget()
         self._list.setObjectName("QueueList")
-        self._list.itemDoubleClicked.connect(
-            lambda _it: self._controller.play_queue_index(self._list.currentRow())
-        )
+        self._list.itemDoubleClicked.connect(self._on_item_double_clicked)
+        self._list.currentRowChanged.connect(lambda _row: self._update_action_states())
         layout.addWidget(self._list, 1)
 
         self._apply_icons()
@@ -151,12 +151,40 @@ class QueuePanel(QFrame):
         self._apply_icons()
         self.refresh()
 
+    def _update_action_states(self) -> None:
+        count = self._list.count()
+        row = self._list.currentRow()
+        has_items = count > 0
+        self._btn_save.setEnabled(has_items)
+        self._btn_clear.setEnabled(has_items)
+        self._btn_up.setEnabled(row > 0)
+        self._btn_down.setEnabled(0 <= row < count - 1)
+        self._btn_remove.setEnabled(0 <= row < count)
+
+    def _on_item_double_clicked(self, item: QListWidgetItem | None) -> None:
+        if item is None:
+            return
+        queue_idx = item.data(Qt.ItemDataRole.UserRole)
+        if isinstance(queue_idx, int):
+            self._controller.play_queue_index(queue_idx)
+
     def refresh(self) -> None:
-        tracks = self._controller.queue.tracks
-        cur_idx = self._controller.queue.current_index
+        entries, active_row = self._controller.queue.ordered_queue()
         cur = self._controller.queue.current_track()
 
-        self._count_label.setText(str(len(tracks)))
+        count_text = str(len(entries))
+        mode_tags: list[str] = []
+        if self._controller.queue.shuffle:
+            mode_tags.append("SHF")
+        rep = self._controller.queue.repeat_mode
+        if rep == RepeatMode.ALL:
+            mode_tags.append("RPT")
+        elif rep == RepeatMode.ONE:
+            mode_tags.append("RPT1")
+        if mode_tags:
+            count_text = f"{count_text} • {' '.join(mode_tags)}"
+        self._count_label.setText(count_text)
+
         if cur is not None:
             self._np_title.setText(cur.title)
             self._np_artist.setText(f"{cur.artist}  •  {cur.spec_short_text}")
@@ -167,45 +195,56 @@ class QueuePanel(QFrame):
         selected = self._list.currentRow()
         mono = QFont(mono_font_family(), 10)
         p = self._palette
+        self._list.blockSignals(True)
         self._list.clear()
-        for idx, trk in enumerate(tracks):
-            prefix = "▶ " if idx == cur_idx else f"{idx + 1:02d} "
+        for row, (queue_idx, trk) in enumerate(entries):
+            prefix = "▶ " if row == active_row else f"{row + 1:02d} "
             item = QListWidgetItem(f"{prefix}{trk.title}   {format_duration(trk.duration)}")
+            item.setData(Qt.ItemDataRole.UserRole, queue_idx)
             item.setFont(mono)
             item.setToolTip(f"{trk.artist} — {trk.album}")
-            if idx == cur_idx:
+            if row == active_row:
                 item.setForeground(QColor(p.accent))
-            elif idx < cur_idx:
+            elif active_row >= 0 and row < active_row:
                 item.setForeground(QColor(p.text_muted))
             else:
                 item.setForeground(QColor(p.text_primary))
             self._list.addItem(item)
         if 0 <= selected < self._list.count():
             self._list.setCurrentRow(selected)
+        self._list.blockSignals(False)
+        self._update_action_states()
 
     def _move_up(self) -> None:
         row = self._list.currentRow()
         if row > 0:
-            self._controller.move_queue_item(row, row - 1)
+            self._controller.move_queue_playback_item(row, row - 1)
             self._list.setCurrentRow(row - 1)
 
     def _move_down(self) -> None:
         row = self._list.currentRow()
         if 0 <= row < self._list.count() - 1:
-            self._controller.move_queue_item(row, row + 1)
+            self._controller.move_queue_playback_item(row, row + 1)
             self._list.setCurrentRow(row + 1)
 
     def _remove_selected(self) -> None:
-        row = self._list.currentRow()
-        if 0 <= row < self._list.count():
-            self._controller.remove_from_queue(row)
+        item = self._list.currentItem()
+        if item is None:
+            return
+        queue_idx = item.data(Qt.ItemDataRole.UserRole)
+        if isinstance(queue_idx, int):
+            self._controller.remove_from_queue(queue_idx)
 
     def _save_as_playlist(self) -> None:
-        ids = [t.id for t in self._controller.queue.tracks if t.id is not None]
+        entries, _active_row = self._controller.queue.ordered_queue()
+        ids = [t.id for _qi, t in entries if t.id is not None]
         if not ids:
             return
         name, ok = QInputDialog.getText(self, "Save Queue as Playlist", "Playlist name:")
         if ok and name.strip():
-            pl = self._db.create_playlist(name.strip())
-            self._db.add_tracks_to_playlist(pl.id, ids)
-            self.playlists_changed.emit()
+            try:
+                pl = self._db.create_playlist(name.strip())
+                self._db.add_tracks_to_playlist(pl.id, ids)
+                self.playlists_changed.emit()
+            except Exception as exc:  # noqa: BLE001
+                QMessageBox.warning(self, "Playlist Error", str(exc))

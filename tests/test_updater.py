@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
+import importlib.util
 import os
 import stat
 import sys
@@ -14,7 +16,7 @@ from unittest.mock import MagicMock, patch
 import requests
 
 from cadence.config import sanitized_subprocess_env
-from cadence.core.models import ReleaseAsset
+from cadence.core.models import ReleaseAsset, UpdateCheckResult
 from cadence.updater.github_updater import (
     GitHubUpdater,
     UpdateError,
@@ -22,6 +24,7 @@ from cadence.updater.github_updater import (
     is_newer_version,
     select_platform_asset,
 )
+from cadence.updater.worker import UpdateCheckWorker
 
 
 def _mock_response(status_code: int = 200, json_data: object = None, content: bytes = b"") -> MagicMock:
@@ -239,6 +242,96 @@ class UpdaterTests(unittest.TestCase):
         manual_res = updater.check_for_updates(silent=False)
         self.assertEqual(manual_res.status, "error")
         self.assertIn("Offline", manual_res.message)
+
+    def test_ssl_import_error_handling(self) -> None:
+        session = MagicMock()
+        ssl_error = ImportError("Can't connect to HTTPS URL because the SSL module is not available.")
+        session.get.side_effect = ssl_error
+        updater = GitHubUpdater("0.1.7", "Tuborg5/MusicPlayer", session=session)
+
+        silent_res = updater.check_for_updates(silent=True)
+        self.assertEqual(silent_res.status, "silent_error")
+        self.assertFalse(silent_res.update_available)
+
+        manual_res = updater.check_for_updates(silent=False)
+        self.assertEqual(manual_res.status, "error")
+        self.assertIn("SSL", manual_res.message)
+
+        asset = ReleaseAsset("cadence-linux-x86_64.rpm", "https://example.com/cadence.rpm", 123)
+        with tempfile.TemporaryDirectory() as td:
+            dest = Path(td)
+            part_path = dest / f"{asset.name}.part"
+            part_path.write_bytes(b"partial")
+            with self.assertRaises(UpdateError):
+                updater.download_asset(asset, dest)
+            self.assertFalse(part_path.exists())
+
+    def test_update_check_worker_catches_unexpected_exception(self) -> None:
+        updater = MagicMock()
+        updater.current_version = "0.1.7"
+        updater.check_for_updates.side_effect = RuntimeError("boom")
+
+        for silent, expected_status in ((True, "silent_error"), (False, "error")):
+            emitted: list[UpdateCheckResult] = []
+            worker = UpdateCheckWorker(updater, silent=silent)
+            worker.checked.connect(emitted.append)
+            worker.run()
+            self.assertEqual(len(emitted), 1)
+            self.assertEqual(emitted[0].status, expected_status)
+            self.assertEqual(emitted[0].current_version, "0.1.7")
+            self.assertIn("boom", emitted[0].message)
+
+    def test_rthook_linux_ssl_prefers_host_and_falls_back_in_order(self) -> None:
+        hook_path = Path(__file__).resolve().parent.parent / "packaging" / "rthook_linux_ssl.py"
+        spec = importlib.util.spec_from_file_location("rthook_linux_ssl_test", hook_path)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        ensure_fn = module.ensure_linux_ssl_libraries
+        rtld_local = getattr(ctypes, "RTLD_LOCAL", 0)
+
+        with tempfile.TemporaryDirectory() as td:
+            ssl_dir = Path(td) / "_cadence_ssl"
+            ssl_dir.mkdir()
+            crypto_path = ssl_dir / "libcrypto.so.3"
+            ssl_path = ssl_dir / "libssl.so.3"
+            ssl_path.write_bytes(b"")
+            crypto_path.write_bytes(b"")
+
+            # Host has OpenSSL 3.x: only SONAME loads occur
+            host_calls: list[tuple[str, int]] = []
+
+            def host_loader(name: str, mode: int = 0) -> object:
+                host_calls.append((name, mode))
+                return object()
+
+            handles = ensure_fn(meipass=td, loader=host_loader)
+            self.assertEqual(len(handles), 2)
+            self.assertEqual(
+                host_calls,
+                [("libcrypto.so.3", rtld_local), ("libssl.so.3", rtld_local)],
+            )
+
+            # Host lacks OpenSSL 3.x (e.g. Fedora 45 / OpenSSL 4): fallback loads libcrypto then libssl
+            fallback_calls: list[tuple[str, int]] = []
+
+            def fallback_loader(name: str, mode: int = 0) -> object:
+                fallback_calls.append((name, mode))
+                if "/" not in name:
+                    raise OSError(f"{name}: cannot open shared object file")
+                return object()
+
+            fb_handles = ensure_fn(meipass=td, loader=fallback_loader)
+            self.assertEqual(len(fb_handles), 2)
+            self.assertEqual(
+                fallback_calls,
+                [
+                    ("libcrypto.so.3", rtld_local),
+                    (str(crypto_path), rtld_local),
+                    ("libssl.so.3", rtld_local),
+                    (str(ssl_path), rtld_local),
+                ],
+            )
 
     def test_detects_update_and_verifies_sha256_download(self) -> None:
         payload_bytes = b"binary-release-payload-v0.2.0"

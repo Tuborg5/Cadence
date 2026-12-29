@@ -257,10 +257,15 @@ class UiSmokeTests(unittest.TestCase):
 
     def test_qthread_workers_exit_cleanly_without_abort(self) -> None:
         mock_session = MagicMock()
-        mock_session.get.side_effect = requests.ConnectionError("offline")
         self.win._updater._session = mock_session
 
-        for _ in range(3):
+        side_effects: list[BaseException] = [
+            requests.ConnectionError("offline"),
+            requests.ConnectionError("offline"),
+            ImportError("Can't connect to HTTPS URL because the SSL module is not available."),
+        ]
+        for exc in side_effects:
+            mock_session.get.side_effect = exc
             self.win.start_library_scan()
             self.win.trigger_update_check(silent=True)
 

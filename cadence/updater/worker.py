@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from PyQt6.QtCore import QObject, QThread, pyqtSignal
 
-from cadence.core.models import ReleaseAsset
+from cadence.core.models import ReleaseAsset, UpdateCheckResult
 from cadence.updater.github_updater import GitHubUpdater, UpdateError
+
+logger = logging.getLogger(__name__)
 
 
 class UpdateCheckWorker(QThread):
@@ -26,7 +29,15 @@ class UpdateCheckWorker(QThread):
         self._silent = silent
 
     def run(self) -> None:
-        result = self._updater.check_for_updates(silent=self._silent)
+        try:
+            result = self._updater.check_for_updates(silent=self._silent)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Update check worker failed unexpectedly: %s", exc)
+            result = UpdateCheckResult(
+                status="silent_error" if self._silent else "error",
+                current_version=self._updater.current_version,
+                message=f"Update check failed: {exc}",
+            )
         self.checked.emit(result)
 
 

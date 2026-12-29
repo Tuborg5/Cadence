@@ -477,6 +477,10 @@ class GitHubUpdater:
         self._session = session or requests.Session()
 
     @property
+    def current_version(self) -> str:
+        return self._current_version
+
+    @property
     def repo_slug(self) -> str:
         return self._repo_slug
 
@@ -515,6 +519,20 @@ class GitHubUpdater:
                 status="silent_error" if silent else "error",
                 current_version=self._current_version,
                 message="Offline or unable to reach GitHub.",
+            )
+        except ImportError as exc:
+            logger.warning("Update check SSL/import error (%s): %s", self._repo_slug, exc)
+            return UpdateCheckResult(
+                status="silent_error" if silent else "error",
+                current_version=self._current_version,
+                message="HTTPS/SSL is unavailable in this environment.",
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Unexpected update check error (%s): %s", self._repo_slug, exc)
+            return UpdateCheckResult(
+                status="silent_error" if silent else "error",
+                current_version=self._current_version,
+                message=f"Update check failed: {exc}",
             )
 
         if resp.status_code == 404:
@@ -579,7 +597,7 @@ class GitHubUpdater:
                 return None
             match = _SHA256_RE.search(resp.text)
             return match.group(1).lower() if match else None
-        except requests.RequestException:
+        except (requests.RequestException, ImportError, OSError):
             return None
 
     def download_asset(
@@ -618,7 +636,7 @@ class GitHubUpdater:
                         downloaded += len(chunk)
                         if on_progress:
                             on_progress(downloaded, total)
-        except requests.RequestException as exc:
+        except (requests.RequestException, ImportError, OSError) as exc:
             part_path.unlink(missing_ok=True)
             raise UpdateError(f"Download failed: {exc}") from exc
 

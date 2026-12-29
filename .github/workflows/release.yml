@@ -109,6 +109,27 @@ jobs:
               sys.exit(1)
           print(f"Verified {warn_path}: no missing internal cadence modules.")
 
+          if sys.platform.startswith("linux"):
+              from PyInstaller.archive.readers import CArchiveReader
+
+              binary_path = pathlib.Path("dist/cadence")
+              assert binary_path.exists(), f"Missing Linux binary: {binary_path}"
+              toc = CArchiveReader(str(binary_path)).toc
+              entries = [str(name).replace("\\", "/") for name in toc]
+              has_crypto = any(name.startswith("_cadence_ssl/libcrypto.so") for name in entries)
+              has_ssl = any(name.startswith("_cadence_ssl/libssl.so") for name in entries)
+              top_level_ssl = [
+                  name
+                  for name in entries
+                  if "/" not in name and name.startswith(("libcrypto.so", "libssl.so"))
+              ]
+              has_cacert = any(name.endswith("cacert.pem") for name in entries)
+              assert has_crypto, "Missing relocated _cadence_ssl/libcrypto.so* in Linux bundle"
+              assert has_ssl, "Missing relocated _cadence_ssl/libssl.so* in Linux bundle"
+              assert not top_level_ssl, f"Top-level OpenSSL libs would shadow host OpenSSL: {top_level_ssl}"
+              assert has_cacert, "Missing certifi cacert.pem CA bundle in Linux bundle"
+              print("Verified Linux SSL fallback libraries and CA bundle in dist/cadence.")
+
       - name: Package Linux (.tar.gz)
         if: runner.os == 'Linux'
         run: |

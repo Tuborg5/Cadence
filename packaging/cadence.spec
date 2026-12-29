@@ -42,7 +42,7 @@ a = Analysis(
     ],
     hookspath=[],
     hooksconfig={},
-    runtime_hooks=[],
+    runtime_hooks=[str(SPEC_DIR / "rthook_linux_ssl.py")] if sys.platform.startswith("linux") else [],
     excludes=["tkinter", "matplotlib", "numpy", "scipy", "pandas"],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
@@ -52,15 +52,20 @@ a = Analysis(
 
 # Drop conflicting host OS shared libraries picked up from /lib or /usr/lib on Linux
 # so the frozen binary doesn't shadow Fedora/Arch/openSUSE native libs needed by libmpv.
+# OpenSSL 3.x libs (libcrypto.so*, libssl.so*) are relocated into _cadence_ssl/ instead
+# of dropped so rthook_linux_ssl.py can preload them only when the host lacks that SONAME
+# (for example Fedora 45 after moving to OpenSSL 4).
 if sys.platform.startswith("linux"):
+    _LINUX_SSL_LIB_PREFIXES = (
+        "libcrypto.so",
+        "libssl.so",
+    )
     _LINUX_HOST_LIB_PREFIXES = (
         "libstdc++.so",
         "libgcc_s.so",
         "libz.so",
         "liblzma.so",
         "libzstd.so",
-        "libcrypto.so",
-        "libssl.so",
         "libglib-2.0.so",
         "libgobject-2.0.so",
         "libgio-2.0.so",
@@ -91,7 +96,26 @@ if sys.platform.startswith("linux"):
             return False
         return dest_name.startswith(_LINUX_HOST_LIB_PREFIXES)
 
-    a.binaries = [b for b in a.binaries if not _is_conflicting_host_lib(b)]
+    _new_binaries = []
+    _seen_dests: set[str] = set()
+    for entry in a.binaries:
+        dest_path = Path(entry[0])
+        dest_name = dest_path.name
+        src_path = str(entry[1] or "")
+        if (
+            dest_path.parent == Path(".")
+            and dest_name.startswith(_LINUX_SSL_LIB_PREFIXES)
+            and not any(marker in src_path for marker in _PROTECTED_SRC_MARKERS)
+        ):
+            relocated_dest = f"_cadence_ssl/{dest_name}"
+            if relocated_dest not in _seen_dests:
+                _seen_dests.add(relocated_dest)
+                _new_binaries.append((relocated_dest, entry[1], entry[2]))
+            continue
+        if _is_conflicting_host_lib(entry):
+            continue
+        _new_binaries.append(entry)
+    a.binaries = _new_binaries
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 

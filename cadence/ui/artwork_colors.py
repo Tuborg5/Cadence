@@ -115,6 +115,20 @@ def _ensure_min_contrast(fg_rgb: RGB, bg_rgb: RGB, min_ratio: float = 4.5) -> RG
     return _hsl_to_rgb(h, s, lightness)
 
 
+def _ensure_min_contrast_dark_fg(fg_rgb: RGB, bg_rgb: RGB, min_ratio: float = 4.5) -> RGB:
+    """Lower foreground HSL lightness smoothly until WCAG contrast against light *bg_rgb* is met."""
+    if contrast_ratio(fg_rgb, bg_rgb) >= min_ratio:
+        return fg_rgb
+    h, s, lightness = _rgb_to_hsl(fg_rgb)
+    for _ in range(28):
+        if contrast_ratio(_hsl_to_rgb(h, s, lightness), bg_rgb) >= min_ratio:
+            break
+        if lightness <= 0.12:
+            break
+        lightness = max(0.12, lightness - 0.025)
+    return _hsl_to_rgb(h, s, lightness)
+
+
 def extract_palette_colors_from_pixels(pixels: Sequence[RGB]) -> ArtworkColorScheme:
     """Extract harmonious dark-chassis primary, secondary, and vibrant accent colors.
 
@@ -310,4 +324,132 @@ def build_ambient_palette_tokens(scheme: ArtworkColorScheme | None = None) -> di
         "ambient_bg_bottom": rgb_to_hex(ambient_bg_bottom_rgb),
         "ambient_glow_primary": rgb_to_hex(ambient_glow_primary_rgb),
         "ambient_glow_secondary": rgb_to_hex(ambient_glow_secondary_rgb),
+    }
+
+
+def build_retro_dark_palette_tokens(scheme: ArtworkColorScheme) -> dict[str, str]:
+    """Derive matte Anodized Charcoal tokens subtly tinted by *scheme* artwork colors."""
+    p_h, p_s, _p_l = _rgb_to_hsl(scheme.primary_rgb)
+    a_h, a_s, a_l = _rgb_to_hsl(scheme.accent_rgb)
+
+    chassis_s = max(0.06, min(0.17, p_s))
+
+    bg_chassis_rgb = _hsl_to_rgb(p_h, chassis_s, 0.072)
+    bg_recessed_rgb = _hsl_to_rgb(p_h, chassis_s, 0.052)
+    bg_surface_rgb = _hsl_to_rgb(p_h, chassis_s, 0.105)
+    bg_elevated_rgb = _hsl_to_rgb(p_h, chassis_s, 0.135)
+    bg_hover_rgb = _hsl_to_rgb(p_h, chassis_s, 0.165)
+    bg_active_rgb = _hsl_to_rgb(p_h, chassis_s, 0.090)
+    bg_row_alt_rgb = _hsl_to_rgb(p_h, chassis_s, 0.088)
+
+    border_rgb = _hsl_to_rgb(p_h, chassis_s * 0.85, 0.19)
+    border_strong_rgb = _hsl_to_rgb(p_h, chassis_s * 0.80, 0.26)
+    border_inset_rgb = _hsl_to_rgb(p_h, chassis_s, 0.032)
+
+    text_primary_rgb = _hsl_to_rgb(p_h, min(0.05, chassis_s * 0.35), 0.92)
+    text_secondary_rgb = _hsl_to_rgb(p_h, min(0.06, chassis_s * 0.45), 0.63)
+    text_muted_rgb = _hsl_to_rgb(p_h, min(0.06, chassis_s * 0.45), 0.43)
+
+    accent_s = max(0.62, min(0.88, a_s))
+    accent_base_rgb = _hsl_to_rgb(a_h, accent_s, max(0.54, min(0.66, a_l)))
+    accent_rgb = _ensure_min_contrast(accent_base_rgb, bg_surface_rgb, min_ratio=4.5)
+    final_ah, final_as, final_al = _rgb_to_hsl(accent_rgb)
+
+    accent_hover_rgb = _hsl_to_rgb(final_ah, final_as, min(0.80, final_al + 0.06))
+    accent_pressed_rgb = _hsl_to_rgb(final_ah, final_as, max(0.38, final_al - 0.09))
+    accent_tint_rgb = _hsl_to_rgb(final_ah, min(0.50, final_as * 0.68), 0.14)
+
+    dark_ink: RGB = (13, 16, 23)
+    light_ink: RGB = (255, 255, 255)
+    accent_text_rgb = (
+        dark_ink if contrast_ratio(dark_ink, accent_rgb) >= contrast_ratio(light_ink, accent_rgb) else light_ink
+    )
+
+    led_off_rgb = _hsl_to_rgb(p_h, chassis_s * 0.70, 0.20)
+
+    return {
+        "bg_chassis": rgb_to_hex(bg_chassis_rgb),
+        "bg_recessed": rgb_to_hex(bg_recessed_rgb),
+        "bg_surface": rgb_to_hex(bg_surface_rgb),
+        "bg_elevated": rgb_to_hex(bg_elevated_rgb),
+        "bg_hover": rgb_to_hex(bg_hover_rgb),
+        "bg_active": rgb_to_hex(bg_active_rgb),
+        "bg_row_alt": rgb_to_hex(bg_row_alt_rgb),
+        "border": rgb_to_hex(border_rgb),
+        "border_strong": rgb_to_hex(border_strong_rgb),
+        "border_inset": rgb_to_hex(border_inset_rgb),
+        "text_primary": rgb_to_hex(text_primary_rgb),
+        "text_secondary": rgb_to_hex(text_secondary_rgb),
+        "text_muted": rgb_to_hex(text_muted_rgb),
+        "accent": rgb_to_hex(accent_rgb),
+        "accent_hover": rgb_to_hex(accent_hover_rgb),
+        "accent_pressed": rgb_to_hex(accent_pressed_rgb),
+        "accent_tint": rgb_to_hex(accent_tint_rgb),
+        "accent_text": rgb_to_hex(accent_text_rgb),
+        "led_off": rgb_to_hex(led_off_rgb),
+        "danger": "#D44D3E",
+    }
+
+
+def build_retro_light_palette_tokens(scheme: ArtworkColorScheme) -> dict[str, str]:
+    """Derive crisp Brushed Aluminum tokens delicately tinted by *scheme* artwork colors."""
+    p_h, p_s, _p_l = _rgb_to_hsl(scheme.primary_rgb)
+    a_h, a_s, _a_l = _rgb_to_hsl(scheme.accent_rgb)
+
+    chassis_s = max(0.05, min(0.13, p_s * 0.72))
+
+    bg_chassis_rgb = _hsl_to_rgb(p_h, chassis_s, 0.895)
+    bg_recessed_rgb = _hsl_to_rgb(p_h, chassis_s, 0.845)
+    bg_surface_rgb = _hsl_to_rgb(p_h, chassis_s, 0.935)
+    bg_elevated_rgb = _hsl_to_rgb(p_h, chassis_s, 0.962)
+    bg_hover_rgb = _hsl_to_rgb(p_h, chassis_s, 0.990)
+    bg_active_rgb = _hsl_to_rgb(p_h, chassis_s, 0.855)
+    bg_row_alt_rgb = _hsl_to_rgb(p_h, chassis_s, 0.868)
+
+    border_rgb = _hsl_to_rgb(p_h, chassis_s * 0.85, 0.715)
+    border_strong_rgb = _hsl_to_rgb(p_h, chassis_s * 0.80, 0.565)
+    border_inset_rgb = _hsl_to_rgb(p_h, chassis_s, 0.765)
+
+    text_primary_rgb = _hsl_to_rgb(p_h, min(0.06, chassis_s * 0.50), 0.10)
+    text_secondary_rgb = _hsl_to_rgb(p_h, min(0.08, chassis_s * 0.65), 0.33)
+    text_muted_rgb = _hsl_to_rgb(p_h, min(0.08, chassis_s * 0.65), 0.47)
+
+    accent_s = max(0.64, min(0.88, a_s))
+    accent_base_rgb = _hsl_to_rgb(a_h, accent_s, 0.42)
+    accent_rgb = _ensure_min_contrast_dark_fg(accent_base_rgb, bg_surface_rgb, min_ratio=4.5)
+    final_ah, final_as, final_al = _rgb_to_hsl(accent_rgb)
+
+    accent_hover_rgb = _hsl_to_rgb(final_ah, final_as, min(0.55, final_al + 0.05))
+    accent_pressed_rgb = _hsl_to_rgb(final_ah, final_as, max(0.22, final_al - 0.06))
+    accent_tint_rgb = _hsl_to_rgb(final_ah, min(0.45, final_as * 0.58), 0.89)
+
+    dark_ink: RGB = (23, 24, 26)
+    light_ink: RGB = (255, 255, 255)
+    accent_text_rgb = (
+        light_ink if contrast_ratio(light_ink, accent_rgb) >= contrast_ratio(dark_ink, accent_rgb) else dark_ink
+    )
+
+    led_off_rgb = _hsl_to_rgb(p_h, chassis_s * 0.75, 0.69)
+
+    return {
+        "bg_chassis": rgb_to_hex(bg_chassis_rgb),
+        "bg_recessed": rgb_to_hex(bg_recessed_rgb),
+        "bg_surface": rgb_to_hex(bg_surface_rgb),
+        "bg_elevated": rgb_to_hex(bg_elevated_rgb),
+        "bg_hover": rgb_to_hex(bg_hover_rgb),
+        "bg_active": rgb_to_hex(bg_active_rgb),
+        "bg_row_alt": rgb_to_hex(bg_row_alt_rgb),
+        "border": rgb_to_hex(border_rgb),
+        "border_strong": rgb_to_hex(border_strong_rgb),
+        "border_inset": rgb_to_hex(border_inset_rgb),
+        "text_primary": rgb_to_hex(text_primary_rgb),
+        "text_secondary": rgb_to_hex(text_secondary_rgb),
+        "text_muted": rgb_to_hex(text_muted_rgb),
+        "accent": rgb_to_hex(accent_rgb),
+        "accent_hover": rgb_to_hex(accent_hover_rgb),
+        "accent_pressed": rgb_to_hex(accent_pressed_rgb),
+        "accent_tint": rgb_to_hex(accent_tint_rgb),
+        "accent_text": rgb_to_hex(accent_text_rgb),
+        "led_off": rgb_to_hex(led_off_rgb),
+        "danger": "#BD3B2D",
     }

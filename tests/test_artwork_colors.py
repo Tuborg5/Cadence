@@ -9,15 +9,18 @@ import unittest
 from cadence.ui.artwork_colors import (
     ArtworkColorScheme,
     build_ambient_palette_tokens,
+    build_retro_dark_palette_tokens,
+    build_retro_light_palette_tokens,
     contrast_ratio,
     extract_palette_colors_from_pixels,
     hex_to_rgb,
     hex_to_rgba_css,
+    relative_luminance,
     rgb_to_hex,
 )
 
 _HEX_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
-_REQUIRED_KEYS = {
+_RETRO_REQUIRED_KEYS = {
     "bg_chassis",
     "bg_recessed",
     "bg_surface",
@@ -38,6 +41,8 @@ _REQUIRED_KEYS = {
     "accent_text",
     "led_off",
     "danger",
+}
+_REQUIRED_KEYS = _RETRO_REQUIRED_KEYS | {
     "ambient_bg_top",
     "ambient_bg_bottom",
     "ambient_glow_primary",
@@ -46,8 +51,12 @@ _REQUIRED_KEYS = {
 
 
 class ArtworkColorTests(unittest.TestCase):
-    def _assert_valid_accessible_tokens(self, tokens: dict[str, str]) -> None:
-        self.assertTrue(_REQUIRED_KEYS.issubset(tokens.keys()))
+    def _assert_valid_accessible_tokens(
+        self,
+        tokens: dict[str, str],
+        required_keys: set[str] = _REQUIRED_KEYS,
+    ) -> None:
+        self.assertTrue(required_keys.issubset(tokens.keys()))
         for key, value in tokens.items():
             self.assertRegex(value, _HEX_RE, f"Token {key!r} is not #RRGGBB: {value!r}")
 
@@ -105,3 +114,30 @@ class ArtworkColorTests(unittest.TestCase):
         )
         for rgb in (sample.primary_rgb, sample.secondary_rgb, sample.accent_rgb):
             self.assertEqual(hex_to_rgb(rgb_to_hex(rgb)), rgb)
+
+    def test_retro_dark_and_light_palettes_accessible_and_distinct(self) -> None:
+        cases = [
+            [(230, 88, 34)] * 120 + [(40, 18, 14)] * 80,  # warm orange/red
+            [(32, 146, 224)] * 120 + [(12, 24, 40)] * 80,  # cool blue
+            [(128, 128, 128)] * 100,  # monochrome
+            [(250, 240, 80)] * 100,  # bright yellow
+            [(28, 12, 82)] * 100,  # deep dark violet
+        ]
+        dark_accents: list[str] = []
+        light_accents: list[str] = []
+        for pixels in cases:
+            scheme = extract_palette_colors_from_pixels(pixels)
+            dark_tokens = build_retro_dark_palette_tokens(scheme)
+            light_tokens = build_retro_light_palette_tokens(scheme)
+
+            self._assert_valid_accessible_tokens(dark_tokens, _RETRO_REQUIRED_KEYS)
+            self._assert_valid_accessible_tokens(light_tokens, _RETRO_REQUIRED_KEYS)
+
+            self.assertLess(relative_luminance(hex_to_rgb(dark_tokens["bg_chassis"])), 0.08)
+            self.assertGreater(relative_luminance(hex_to_rgb(light_tokens["bg_chassis"])), 0.60)
+            dark_accents.append(dark_tokens["accent"])
+            light_accents.append(light_tokens["accent"])
+
+        # Warm vs cool covers produce distinct accents on both dark and light retro palettes.
+        self.assertNotEqual(dark_accents[0], dark_accents[1])
+        self.assertNotEqual(light_accents[0], light_accents[1])

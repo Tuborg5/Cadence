@@ -56,10 +56,9 @@ from cadence.library.scanner import ScanWorker
 from cadence.ui.icons import render_icon
 from cadence.ui.theme import (
     ThemePalette,
-    build_ambient_theme,
+    build_dynamic_theme,
     build_qt_palette,
     build_stylesheet,
-    get_theme,
     mono_font_family,
 )
 from cadence.ui.views.albums_view import AlbumsView
@@ -232,13 +231,18 @@ class MainWindow(QMainWindow):
         self._controller = controller
         stored_theme = db.get_setting("theme", "charcoal").lower()
         self._theme_mode: str = stored_theme if stored_theme in ("charcoal", "aluminum", "ambient") else "charcoal"
-        self._ambient_art_hash: str | None = None
+        self._dynamic_colors: bool = db.get_setting("dynamic_artwork_colors", "1") == "1"
         initial_track = controller.current_track
-        if self._theme_mode == "ambient":
-            self._ambient_art_hash = initial_track.artwork_hash if initial_track else None
-            self._palette: ThemePalette = build_ambient_theme(paths.art_cache_dir, self._ambient_art_hash)
-        else:
-            self._palette = get_theme(self._theme_mode)
+        initial_art_hash = initial_track.artwork_hash if initial_track else None
+        self._applied_art_hash: str | None = (
+            initial_art_hash if (self._theme_mode == "ambient" or self._dynamic_colors) else None
+        )
+        self._palette: ThemePalette = build_dynamic_theme(
+            self._theme_mode,
+            paths.art_cache_dir,
+            initial_art_hash,
+            dynamic_colors=self._dynamic_colors,
+        )
 
         repo_slug = db.get_setting("github_repo", get_default_github_repo())
         self._updater = GitHubUpdater(__version__, repo_slug)
@@ -587,6 +591,7 @@ class MainWindow(QMainWindow):
         s = self.settings_view
         s.scan_requested.connect(self.start_library_scan)
         s.theme_changed.connect(lambda name: self.apply_theme(name, persist=True))
+        s.dynamic_colors_changed.connect(self.set_dynamic_colors)
         s.gapless_changed.connect(c.set_gapless)
         s.exclusive_changed.connect(c.set_exclusive_mode)
         s.replaygain_changed.connect(c.set_replaygain)
@@ -688,6 +693,12 @@ class MainWindow(QMainWindow):
         self._update_top_count(key)
         self._refresh_nav_icons()
 
+    def set_dynamic_colors(self, enabled: bool, persist: bool = True) -> None:
+        self._dynamic_colors = bool(enabled)
+        if persist:
+            self._db.set_setting("dynamic_artwork_colors", "1" if self._dynamic_colors else "0")
+        self.apply_theme(self._theme_mode, persist=False)
+
     def apply_theme(self, name: str, persist: bool = True) -> None:
         mode = name.lower()
         if mode not in ("charcoal", "aluminum", "ambient"):
@@ -695,12 +706,13 @@ class MainWindow(QMainWindow):
         self._theme_mode = mode
         cur_track = self._controller.current_track
         art_hash = cur_track.artwork_hash if cur_track else None
-        if mode == "ambient":
-            self._ambient_art_hash = art_hash
-            p = build_ambient_theme(self._paths.art_cache_dir, art_hash)
-        else:
-            self._ambient_art_hash = None
-            p = get_theme(mode)
+        self._applied_art_hash = art_hash if (mode == "ambient" or self._dynamic_colors) else None
+        p = build_dynamic_theme(
+            mode,
+            self._paths.art_cache_dir,
+            art_hash,
+            dynamic_colors=self._dynamic_colors,
+        )
         self._palette = p
         if persist:
             self._db.set_setting("theme", mode)
@@ -941,8 +953,8 @@ class MainWindow(QMainWindow):
 
     def _on_track_changed(self, track: Track | None) -> None:
         art_hash = track.artwork_hash if track else None
-        if self._theme_mode == "ambient" and art_hash != self._ambient_art_hash:
-            self.apply_theme("ambient", persist=False)
+        if (self._theme_mode == "ambient" or self._dynamic_colors) and art_hash != self._applied_art_hash:
+            self.apply_theme(self._theme_mode, persist=False)
 
         self._deck_art.set_artwork(art_hash)
         self._deck_spec.set_track(track)

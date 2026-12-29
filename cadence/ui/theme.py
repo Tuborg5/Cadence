@@ -11,6 +11,8 @@ from PyQt6.QtGui import QColor, QFontDatabase, QPalette
 from cadence.library.metadata import artwork_paths
 from cadence.ui.artwork_colors import (
     build_ambient_palette_tokens,
+    build_retro_dark_palette_tokens,
+    build_retro_light_palette_tokens,
     extract_palette_colors_from_image,
     hex_to_rgba_css,
 )
@@ -126,13 +128,13 @@ THEMES: dict[str, ThemePalette] = {
     AMBIENT_DEFAULT.name: AMBIENT_DEFAULT,
 }
 
-_AMBIENT_THEME_CACHE: OrderedDict[tuple[str, str], ThemePalette] = OrderedDict()
-_AMBIENT_CACHE_LIMIT = 128
+_DYNAMIC_THEME_CACHE: OrderedDict[tuple[str, str, str], ThemePalette] = OrderedDict()
+_DYNAMIC_CACHE_LIMIT = 128
 
 
 def clear_ambient_theme_cache() -> None:
-    """Clear cached artwork-derived ambient ThemePalette instances."""
-    _AMBIENT_THEME_CACHE.clear()
+    """Clear all cached artwork-derived dynamic ThemePalette instances."""
+    _DYNAMIC_THEME_CACHE.clear()
 
 
 def build_ambient_theme(
@@ -142,10 +144,10 @@ def build_ambient_theme(
     """Build (or return cached) modern Ambient Glass palette derived from album artwork."""
     if art_cache_dir is None or not artwork_hash:
         return AMBIENT_DEFAULT
-    cache_key = (str(art_cache_dir), artwork_hash)
-    cached = _AMBIENT_THEME_CACHE.get(cache_key)
+    cache_key = ("ambient", str(art_cache_dir), artwork_hash)
+    cached = _DYNAMIC_THEME_CACHE.get(cache_key)
     if cached is not None:
-        _AMBIENT_THEME_CACHE.move_to_end(cache_key)
+        _DYNAMIC_THEME_CACHE.move_to_end(cache_key)
         return cached
     full_path, thumb_path = artwork_paths(art_cache_dir, artwork_hash)
     chosen = thumb_path if thumb_path.exists() else full_path
@@ -153,9 +155,60 @@ def build_ambient_theme(
     if scheme is None:
         return AMBIENT_DEFAULT
     palette = _theme_from_tokens(build_ambient_palette_tokens(scheme))
-    _AMBIENT_THEME_CACHE[cache_key] = palette
-    if len(_AMBIENT_THEME_CACHE) > _AMBIENT_CACHE_LIMIT:
-        _AMBIENT_THEME_CACHE.popitem(last=False)
+    _DYNAMIC_THEME_CACHE[cache_key] = palette
+    if len(_DYNAMIC_THEME_CACHE) > _DYNAMIC_CACHE_LIMIT:
+        _DYNAMIC_THEME_CACHE.popitem(last=False)
+    return palette
+
+
+def build_dynamic_theme(
+    mode: str,
+    art_cache_dir: Path | None,
+    artwork_hash: str | None,
+    dynamic_colors: bool = True,
+) -> ThemePalette:
+    """Build a static or artwork-adapted ThemePalette for ``charcoal``, ``aluminum``, or ``ambient``."""
+    norm_mode = mode.lower()
+    if norm_mode not in THEMES:
+        norm_mode = "charcoal"
+    if norm_mode == "ambient":
+        return build_ambient_theme(art_cache_dir, artwork_hash)
+
+    base = get_theme(norm_mode)
+    if not dynamic_colors or art_cache_dir is None or not artwork_hash:
+        return base
+
+    cache_key = (norm_mode, str(art_cache_dir), artwork_hash)
+    cached = _DYNAMIC_THEME_CACHE.get(cache_key)
+    if cached is not None:
+        _DYNAMIC_THEME_CACHE.move_to_end(cache_key)
+        return cached
+
+    full_path, thumb_path = artwork_paths(art_cache_dir, artwork_hash)
+    chosen = thumb_path if thumb_path.exists() else full_path
+    scheme = extract_palette_colors_from_image(chosen) if chosen.exists() else None
+    if scheme is None:
+        return base
+
+    tokens = (
+        build_retro_light_palette_tokens(scheme)
+        if norm_mode == "aluminum"
+        else build_retro_dark_palette_tokens(scheme)
+    )
+    palette = ThemePalette(
+        name=norm_mode,
+        display_name=base.display_name,
+        is_modern=False,
+        is_dynamic=True,
+        window_opacity=1.0,
+        radius_sm=2,
+        radius_md=2,
+        radius_lg=2,
+        **tokens,
+    )
+    _DYNAMIC_THEME_CACHE[cache_key] = palette
+    if len(_DYNAMIC_THEME_CACHE) > _DYNAMIC_CACHE_LIMIT:
+        _DYNAMIC_THEME_CACHE.popitem(last=False)
     return palette
 
 

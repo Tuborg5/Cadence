@@ -31,6 +31,7 @@ from cadence.library.database import LibraryDatabase
 from cadence.library.scanner import LibraryScanner
 from cadence.ui.icons import app_asset_path, load_app_icon
 from cadence.ui.main_window import MainWindow
+from cadence.ui.theme import ALUMINUM, CHARCOAL
 from tests.helpers import (
     create_alac_track,
     create_flac_track,
@@ -460,6 +461,52 @@ class UiSmokeTests(unittest.TestCase):
         self.app.processEvents()
         self.assertFalse(self.win._palette.is_modern)
         self.assertAlmostEqual(self.win.windowOpacity(), 1.0, delta=0.01)
+
+    def test_retro_themes_adapt_colors_to_artwork_and_toggle_off(self) -> None:
+        self.win.show()
+        tracks = self.controller.queue.tracks
+        distinct_art = []
+        seen_hashes: set[str] = set()
+        for trk in tracks:
+            if trk.artwork_hash and trk.artwork_hash not in seen_hashes:
+                seen_hashes.add(trk.artwork_hash)
+                distinct_art.append(trk)
+        self.assertGreaterEqual(len(distinct_art), 2)
+
+        # Retro Charcoal (dark) adapts accent to artwork while keeping flat style & full opacity.
+        self.win.set_dynamic_colors(True, persist=False)
+        self.win.apply_theme("charcoal", persist=False)
+        self.win._on_track_changed(distinct_art[0])
+        self.app.processEvents()
+        self.assertFalse(self.win._palette.is_modern)
+        self.assertAlmostEqual(self.win.windowOpacity(), 1.0, delta=0.01)
+        dark_accent_1 = self.win._palette.accent
+
+        self.win._on_track_changed(distinct_art[1])
+        self.app.processEvents()
+        dark_accent_2 = self.win._palette.accent
+        self.assertNotEqual(dark_accent_1, dark_accent_2)
+
+        # Retro Aluminum (light) adapts accent while keeping flat light chassis & full opacity.
+        self.win.apply_theme("aluminum", persist=False)
+        self.win._on_track_changed(distinct_art[0])
+        self.app.processEvents()
+        self.assertFalse(self.win._palette.is_modern)
+        self.assertAlmostEqual(self.win.windowOpacity(), 1.0, delta=0.01)
+        light_accent_1 = self.win._palette.accent
+
+        self.win._on_track_changed(distinct_art[1])
+        self.app.processEvents()
+        light_accent_2 = self.win._palette.accent
+        self.assertNotEqual(light_accent_1, light_accent_2)
+
+        # Disabling dynamic artwork colors restores exact classic retro accents.
+        self.win.set_dynamic_colors(False, persist=False)
+        self.app.processEvents()
+        self.assertEqual(self.win._palette.accent, ALUMINUM.accent)
+        self.win.apply_theme("charcoal", persist=False)
+        self.app.processEvents()
+        self.assertEqual(self.win._palette.accent, CHARCOAL.accent)
 
     def test_queue_panel_reflects_shuffle_order(self) -> None:
         self.win.show()

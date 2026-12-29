@@ -49,6 +49,7 @@ COVER_EXTENSIONS: tuple[str, ...] = (
 
 DEFAULT_SETTINGS: dict[str, str] = {
     "theme": "charcoal",
+    "dynamic_artwork_colors": "1",
     "volume": "80",
     "muted": "0",
     "gapless": "1",

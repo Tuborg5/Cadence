@@ -43,6 +43,7 @@ class SettingsView(QWidget):
 
     scan_requested = pyqtSignal()
     theme_changed = pyqtSignal(str)
+    dynamic_colors_changed = pyqtSignal(bool)
     gapless_changed = pyqtSignal(bool)
     exclusive_changed = pyqtSignal(bool)
     replaygain_changed = pyqtSignal(str)
@@ -160,11 +161,16 @@ class SettingsView(QWidget):
         thm_row.addStretch(1)
         thm_l.addLayout(thm_row)
 
+        self._user_dynamic_colors: bool = db.get_setting("dynamic_artwork_colors", "1") == "1"
+        self._chk_dynamic_colors = QCheckBox("Adapt colors from active album cover")
+        self._chk_dynamic_colors.toggled.connect(self._on_dynamic_colors_toggled)
+        thm_l.addWidget(self._chk_dynamic_colors)
+
         self._theme_hint = QLabel("")
         self._theme_hint.setObjectName("MutedText")
         self._theme_hint.setWordWrap(True)
         thm_l.addWidget(self._theme_hint)
-        self._refresh_theme_hint(str(self._cmb_theme.currentData()))
+        self._sync_theme_controls(str(self._cmb_theme.currentData()))
         col.addWidget(thm_box)
 
         # ── 4. GitHub Auto-Updater ───────────────────────────────────────────
@@ -218,18 +224,48 @@ class SettingsView(QWidget):
 
     def _on_theme_combo_changed(self, _idx: int) -> None:
         theme_key = str(self._cmb_theme.currentData())
-        self._refresh_theme_hint(theme_key)
+        self._sync_theme_controls(theme_key)
         self.theme_changed.emit(theme_key)
 
-    def _refresh_theme_hint(self, theme_key: str) -> None:
+    def _on_dynamic_colors_toggled(self, checked: bool) -> None:
+        theme_key = str(self._cmb_theme.currentData())
         if theme_key == "ambient":
+            return
+        self._user_dynamic_colors = bool(checked)
+        self._sync_theme_controls(theme_key)
+        self.dynamic_colors_changed.emit(self._user_dynamic_colors)
+
+    def _sync_theme_controls(self, theme_key: str) -> None:
+        self._chk_dynamic_colors.blockSignals(True)
+        if theme_key == "ambient":
+            self._chk_dynamic_colors.setChecked(True)
+            self._chk_dynamic_colors.setEnabled(False)
             self._theme_hint.setText(
                 "Modern frosted glass finish with slight window transparency and colors dynamically adapted to the active album cover."
             )
         elif theme_key == "aluminum":
-            self._theme_hint.setText("Original retro-DAP light finish inspired by brushed aluminum hardware.")
+            self._chk_dynamic_colors.setEnabled(True)
+            self._chk_dynamic_colors.setChecked(self._user_dynamic_colors)
+            if self._user_dynamic_colors:
+                self._theme_hint.setText(
+                    "Original retro-DAP light finish with accents and subtle chassis tinting adapted to the active album cover."
+                )
+            else:
+                self._theme_hint.setText(
+                    "Original retro-DAP light finish inspired by brushed aluminum hardware."
+                )
         else:
-            self._theme_hint.setText("Original retro-DAP dark finish inspired by anodized charcoal hardware.")
+            self._chk_dynamic_colors.setEnabled(True)
+            self._chk_dynamic_colors.setChecked(self._user_dynamic_colors)
+            if self._user_dynamic_colors:
+                self._theme_hint.setText(
+                    "Original retro-DAP dark finish with accents and subtle chassis tinting adapted to the active album cover."
+                )
+            else:
+                self._theme_hint.setText(
+                    "Original retro-DAP dark finish inspired by anodized charcoal hardware."
+                )
+        self._chk_dynamic_colors.blockSignals(False)
 
     def refresh_folders(self) -> None:
         self._folder_list.clear()
